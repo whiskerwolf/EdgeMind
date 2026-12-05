@@ -44,6 +44,7 @@ export interface CodeEditorPanelProps {
 
 interface TextareaFallbackProps {
   value: string;
+  language: string;
   navigationTarget: { line: number; seq: number } | null;
   onChange: (value: string) => void;
   onAnalyzeShortcut: () => void;
@@ -54,6 +55,7 @@ interface TextareaFallbackProps {
 
 const TextareaFallbackEditor: React.FC<TextareaFallbackProps> = ({
   value,
+  language,
   navigationTarget,
   onChange,
   onAnalyzeShortcut,
@@ -113,8 +115,20 @@ const TextareaFallbackEditor: React.FC<TextareaFallbackProps> = ({
           }
         }}
         spellCheck={false}
-        placeholder="# Write or paste Python code here, upload a .py file, or load a sample..."
-        aria-label="Python source code editor"
+        placeholder={
+          language === 'javascript'
+            ? '// Write or paste JavaScript code here, upload a .js file, or load a sample...'
+            : language === 'typescript'
+              ? '// TypeScript is not currently supported by the static analyzer...'
+              : '# Write or paste Python code here, upload a .py file, or load a sample...'
+        }
+        aria-label={
+          language === 'javascript'
+            ? 'JavaScript source code editor'
+            : language === 'typescript'
+              ? 'TypeScript source code editor'
+              : 'Python source code editor'
+        }
         className="flex-1 h-full w-full resize-none bg-transparent p-3 text-em-text-primary placeholder:text-em-text-dim focus:outline-none overflow-auto"
       />
     </div>
@@ -141,6 +155,7 @@ export const CodeEditorPanel: React.FC<CodeEditorPanelProps> = ({
   const fallback = (
     <TextareaFallbackEditor
       value={value}
+      language={language}
       navigationTarget={navigationTarget}
       onChange={onChange}
       onAnalyzeShortcut={onAnalyzeShortcut}

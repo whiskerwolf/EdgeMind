@@ -136,16 +136,188 @@ describe('WorkspacePage Integration', () => {
     renderWorkspace();
 
     const editor = screen.getByLabelText('Python source code editor');
-    fireEvent.change(editor, { target: { value: 'const x = 1;' } });
+    fireEvent.change(editor, { target: { value: 'const x: number = 1;' } });
 
     const langSelect = screen.getByLabelText('Language');
-    fireEvent.change(langSelect, { target: { value: 'javascript' } });
+    fireEvent.change(langSelect, { target: { value: 'typescript' } });
 
     await waitFor(() => {
       expect(screen.getByText('Unsupported Language')).toBeDefined();
     });
     expect(screen.getByText('Unsupported Analysis Language')).toBeDefined();
     expect(getPrimaryAnalyzeButton().disabled).toBe(true);
+  });
+
+  it('supports selecting JavaScript directly, updates filename to snippet.js, and posts language=javascript', async () => {
+    const jsCleanReport: AnalysisReport = {
+      file_path: 'snippet.js',
+      file: 'snippet.js',
+      overall_status: 'PASS',
+      status: 'PASS',
+      score: 100,
+      total_errors: 0,
+      total_warnings: 0,
+      syntax_status: 'PASS',
+      runtime_status: 'SKIPPED',
+      logic_status: 'PASS',
+      quality_status: 'PASS',
+      complexity_status: 'PASS',
+      errors: [],
+      warnings: [],
+      summary: {
+        syntax: 'PASS',
+        runtime: 'SKIPPED',
+        logic: 'PASS',
+        quality: 'PASS',
+        complexity: 'PASS',
+      },
+    };
+    const analyzeSpy = vi.spyOn(apiClient, 'analyzeCode').mockResolvedValue(jsCleanReport);
+
+    renderWorkspace();
+
+    const langSelect = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect(screen.getByRole('option', { name: 'JavaScript (Hoisting AST)' })).toBeDefined();
+    fireEvent.change(langSelect, { target: { value: 'javascript' } });
+
+    const filenameInput = screen.getByLabelText('Filename label') as HTMLInputElement;
+    expect(filenameInput.value).toBe('snippet.js');
+
+    const jsEditor = screen.getByLabelText('JavaScript source code editor') as HTMLTextAreaElement;
+    fireEvent.change(jsEditor, { target: { value: 'greet();\nfunction greet() { return 1; }\n' } });
+
+    const analyzeBtn = await waitFor(() => {
+      const btn = getPrimaryAnalyzeButton();
+      expect(btn.disabled).toBe(false);
+      return btn;
+    });
+    fireEvent.click(analyzeBtn);
+
+    await waitFor(() => {
+      expect(analyzeSpy).toHaveBeenCalledWith(
+        {
+          code: 'greet();\nfunction greet() { return 1; }\n',
+          filename: 'snippet.js',
+          language: 'javascript',
+          static_only: true,
+        },
+        expect.any(AbortSignal),
+        undefined
+      );
+    });
+
+    expect(await screen.findByText('Zero Findings Detected')).toBeDefined();
+    expect(screen.getByText('100 / 100')).toBeDefined();
+  });
+
+  it('inserts JS hoisting sample, submits javascript request, and renders hoisting findings', async () => {
+    const jsHoistingReport: AnalysisReport = {
+      file_path: 'hoisting_demo.js',
+      file: 'hoisting_demo.js',
+      overall_status: 'FAIL',
+      status: 'FAIL',
+      score: 75,
+      total_errors: 1,
+      total_warnings: 1,
+      syntax_status: 'PASS',
+      runtime_status: 'SKIPPED',
+      logic_status: 'FAIL',
+      quality_status: 'WARNING',
+      complexity_status: 'PASS',
+      errors: [
+        {
+          type: 'TemporalDeadZoneError',
+          line: 9,
+          line_number: 9,
+          message: "Identifier 'tdzCount' is accessed before its let/const declaration (Temporal Dead Zone).",
+          why: 'let and const declarations are not initialized until execution reaches their declaration.',
+          explanation: 'let and const declarations are not initialized until execution reaches their declaration.',
+          fix: "Declare 'tdzCount' with let/const before referencing it.",
+          suggested_fix: "Declare 'tdzCount' with let/const before referencing it.",
+          concept: 'JavaScript Hoisting',
+        },
+      ],
+      warnings: [
+        {
+          type: 'VarHoistingWarning',
+          line: 1,
+          line_number: 1,
+          message: "Variable 'bannerVar' declared with var is read before assignment and evaluates to undefined.",
+          why: 'var declarations hoist as undefined while assignments remain in place.',
+          explanation: 'var declarations hoist as undefined while assignments remain in place.',
+          fix: 'Move var declaration above first read or use let/const.',
+          suggested_fix: 'Move var declaration above first read or use let/const.',
+          concept: 'JavaScript Hoisting',
+        },
+      ],
+      summary: {
+        syntax: 'PASS',
+        runtime: 'SKIPPED',
+        logic: 'FAIL',
+        quality: 'WARNING',
+        complexity: 'PASS',
+      },
+    };
+    const analyzeSpy = vi.spyOn(apiClient, 'analyzeCode').mockResolvedValue(jsHoistingReport);
+
+    renderWorkspace();
+
+    fireEvent.change(screen.getByLabelText('Insert sample code'), {
+      target: { value: 'js-hoisting' },
+    });
+
+    const filenameInput = screen.getByLabelText('Filename label') as HTMLInputElement;
+    expect(filenameInput.value).toBe('hoisting_demo.js');
+
+    const langSelect = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect(langSelect.value).toBe('javascript');
+
+    const jsEditor = screen.getByLabelText('JavaScript source code editor') as HTMLTextAreaElement;
+    expect(jsEditor.value).toContain('bannerVar');
+    expect(jsEditor.value).toContain('tdzCount');
+
+    const analyzeBtn = await waitFor(() => {
+      const btn = getPrimaryAnalyzeButton();
+      expect(btn.disabled).toBe(false);
+      return btn;
+    });
+    fireEvent.click(analyzeBtn);
+
+    await waitFor(() => {
+      expect(analyzeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filename: 'hoisting_demo.js',
+          language: 'javascript',
+          static_only: true,
+        }),
+        expect.any(AbortSignal),
+        undefined
+      );
+    });
+
+    expect(await screen.findByText('75 / 100')).toBeDefined();
+    expect(screen.getByText('TemporalDeadZoneError')).toBeDefined();
+    expect(screen.getByText('VarHoistingWarning')).toBeDefined();
+    expect(screen.getAllByText('JavaScript Hoisting').length).toBe(2);
+
+    // Filter to Errors (1)
+    fireEvent.click(screen.getByRole('button', { name: 'Errors (1)' }));
+    expect(screen.queryByText('VarHoistingWarning')).toBeNull();
+    expect(screen.getByText('TemporalDeadZoneError')).toBeDefined();
+
+    // Expand explanation & fix and jump to line 9
+    fireEvent.click(screen.getByRole('button', { name: /view explanation & fix/i }));
+    expect(
+      screen.getByText(
+        'let and const declarations are not initialized until execution reaches their declaration.'
+      )
+    ).toBeDefined();
+    expect(
+      screen.getByText("Declare 'tdzCount' with let/const before referencing it.")
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: /line 9/i }));
+    expect(screen.getByText('Focused Line 9')).toBeDefined();
   });
 
   it('rejects invalid traversal filenames before hitting backend', async () => {

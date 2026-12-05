@@ -116,7 +116,7 @@ export const AnalysisControls: React.FC<AnalysisControlsProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".py,.txt,.js,.ts"
+            accept=".py,.txt,.js,.mjs,.cjs,.jsx,.ts"
             className="hidden"
             aria-label="Upload source file"
             onChange={(e) => {

@@ -61,7 +61,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
         </div>
         <p className="text-xs text-em-text-muted mt-1">
-          Write, paste, or upload Python code to execute static syntax, logic, quality, and complexity checks.
+          Write, paste, or upload Python or JavaScript code to execute static AST, hoisting, logic, quality, and complexity checks.
         </p>
       </div>
 

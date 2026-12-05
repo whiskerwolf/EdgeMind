@@ -11,7 +11,7 @@ import {
 } from '../types/api';
 import { buildDiagnosisRequest, ExplorerFinding } from '../utils/findingsHelpers';
 import { SuppliedCodeFile } from '../utils/testIntelligenceHelpers';
-import { WorkspaceLanguage } from '../utils/workspaceConfig';
+import { inferLanguageFromFilename, WorkspaceLanguage } from '../utils/workspaceConfig';
 import { useOptionalSettings } from './SettingsContext';
 
 export interface AnalyzedSnapshot {
@@ -271,13 +271,18 @@ export const AnalysisProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setDiagnosisByFinding({});
         setSelectedFindingId(null);
 
+        const resolvedLanguage: WorkspaceLanguage =
+          payload.language === 'javascript' || payload.language === 'typescript' || payload.language === 'python'
+            ? payload.language
+            : inferLanguageFromFilename(effectiveFilename);
+
         setLatestReport(report);
         setLatestDurationMs(durationMs);
         setLatestTimestamp(executedAt);
         setAnalyzedSnapshot({
           code: payload.code,
           filename: effectiveFilename,
-          language: 'python',
+          language: resolvedLanguage,
         });
 
         const clonedReport = JSON.parse(JSON.stringify(report)) as AnalysisReport;
@@ -902,7 +907,10 @@ export const AnalysisProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     latestReport &&
       analyzedSnapshot &&
       (analyzedSnapshot.code !== workspaceCode ||
-        analyzedSnapshot.filename !== (workspaceFilename.trim() || 'snippet.py'))
+        analyzedSnapshot.filename !==
+          (workspaceFilename.trim() ||
+            (workspaceLanguage === 'javascript' ? 'snippet.js' : 'snippet.py')) ||
+        analyzedSnapshot.language !== workspaceLanguage)
   );
 
   return (

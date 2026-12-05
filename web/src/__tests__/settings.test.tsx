@@ -99,7 +99,7 @@ describe('SettingsPage Integration', () => {
     // Honest backend invariants
     expect(screen.getByText('static_only = true')).toBeDefined();
     expect(screen.getByText(/Server \.env Only/i)).toBeDefined();
-    expect(screen.getByText(/JavaScript and TypeScript remain disabled/i)).toBeDefined();
+    expect(screen.getByText(/TypeScript remains disabled/i)).toBeDefined();
 
     expect(await screen.findByText(/Online \(/i)).toBeDefined();
   });

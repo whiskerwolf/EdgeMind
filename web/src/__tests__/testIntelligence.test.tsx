@@ -190,11 +190,11 @@ describe('TestIntelligencePage Integration', () => {
     expect(runBtn.disabled).toBe(true);
   });
 
-  it('shows unsupported workspace language alert when Workspace is switched to JavaScript', async () => {
+  it('shows unsupported workspace language alert when Workspace is switched to TypeScript', async () => {
     renderApp('/workspace');
 
     const langSelect = await screen.findByLabelText('Analysis Language');
-    fireEvent.change(langSelect, { target: { value: 'javascript' } });
+    fireEvent.change(langSelect, { target: { value: 'typescript' } });
     // Navigate via UI or test separate direct load after pasting unsupported test file
     expect(screen.getByText('Unsupported Language')).toBeDefined();
   });

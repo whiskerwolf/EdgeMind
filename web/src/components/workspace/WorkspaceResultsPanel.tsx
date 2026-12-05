@@ -131,7 +131,7 @@ export const WorkspaceResultsPanel: React.FC<WorkspaceResultsPanelProps> = ({
                 Unsupported Analysis Language
               </p>
               <p className="text-xs text-em-text-muted mt-0.5 leading-relaxed">
-                The EdgeMind backend analyzer currently performs AST static analysis exclusively on Python source code. Select Python 3 to analyze.
+                The EdgeMind backend analyzer currently performs static analysis on Python and JavaScript source code. Select Python 3 or JavaScript to analyze.
               </p>
             </div>
           </div>
@@ -177,7 +177,7 @@ export const WorkspaceResultsPanel: React.FC<WorkspaceResultsPanelProps> = ({
           <EmptyState
             icon={Code2}
             title="Ready for Static Analysis"
-            description="Write or paste Python source code in the editor, upload a .py file, or load a sample snippet to inspect findings."
+            description="Write or paste Python or JavaScript source code in the editor, upload a .py or .js file, or load a sample snippet to inspect findings."
             action={
               <Button variant="secondary" size="sm" onClick={onInsertDefaultSample}>
                 Load Sample Snippet

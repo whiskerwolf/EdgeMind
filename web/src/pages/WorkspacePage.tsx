@@ -10,10 +10,12 @@ import { WorkspaceResultsPanel } from '../components/workspace/WorkspaceResultsP
 import type { WorkspaceFindingDecoration } from '../components/workspace/MonacoEditorAdapter';
 import {
   formatByteSize,
+  getDefaultFilenameForLanguage,
   getUtf8ByteLength,
   inferLanguageFromFilename,
   isSupportedLanguage,
   MAX_SOURCE_CODE_BYTES,
+  resolveFilenameForLanguage,
   validateWorkspaceFilename,
   WORKSPACE_SAMPLES,
   WorkspaceSample,
@@ -97,9 +99,14 @@ export const WorkspacePage: React.FC = () => {
 
     setUploadError(null);
     setActiveFindingKey(null);
+    const defaultFilename = getDefaultFilenameForLanguage(
+      workspaceLanguage,
+      settings.defaultFilename || 'snippet.py'
+    );
     const result = await runAnalysis({
       code: workspaceCode,
-      filename: workspaceFilename.trim() || 'snippet.py',
+      filename: workspaceFilename.trim() || defaultFilename,
+      language: workspaceLanguage,
       static_only: true,
     });
     if (result && typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -257,6 +264,13 @@ export const WorkspacePage: React.FC = () => {
             onLanguageChange={(lang) => {
               setUploadError(null);
               setWorkspaceLanguage(lang);
+              setWorkspaceFilename(
+                resolveFilenameForLanguage(
+                  workspaceFilename,
+                  lang,
+                  settings.defaultFilename || 'snippet.py'
+                )
+              );
             }}
             onInsertSample={handleInsertSample}
             onUploadFile={(f) => {

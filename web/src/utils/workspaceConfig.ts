@@ -18,9 +18,9 @@ export const WORKSPACE_LANGUAGES: LanguageOption[] = [
   },
   {
     id: 'javascript',
-    label: 'JavaScript (Unsupported)',
+    label: 'JavaScript (Hoisting AST)',
     monacoLanguage: 'javascript',
-    supported: false,
+    supported: true,
     defaultExtension: '.js',
   },
   {
@@ -82,6 +82,23 @@ export const WORKSPACE_SAMPLES: WorkspaceSample[] = [
     return matches
 `,
   },
+  {
+    id: 'js-hoisting',
+    label: 'JS Hoisting & TDZ Hazards',
+    filename: 'hoisting_demo.js',
+    language: 'javascript',
+    code: `console.log(bannerVar);
+var bannerVar = 'hoisted undefined';
+
+greet();
+function greet() {
+  return 'ok';
+}
+
+console.log(tdzCount);
+let tdzCount = 42;
+`,
+  },
 ];
 
 export function isSupportedLanguage(lang: WorkspaceLanguage): boolean {
@@ -92,8 +109,44 @@ export function isSupportedLanguage(lang: WorkspaceLanguage): boolean {
 export function inferLanguageFromFilename(filename: string): WorkspaceLanguage {
   const lower = filename.trim().toLowerCase();
   if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript';
-  if (lower.endsWith('.js') || lower.endsWith('.jsx')) return 'javascript';
+  if (
+    lower.endsWith('.js') ||
+    lower.endsWith('.mjs') ||
+    lower.endsWith('.cjs') ||
+    lower.endsWith('.jsx')
+  ) {
+    return 'javascript';
+  }
   return 'python';
+}
+
+export function getDefaultFilenameForLanguage(
+  lang: WorkspaceLanguage,
+  fallbackPythonFilename: string = 'snippet.py'
+): string {
+  if (lang === 'javascript') return 'snippet.js';
+  if (lang === 'typescript') return 'snippet.ts';
+  return fallbackPythonFilename || 'snippet.py';
+}
+
+export function resolveFilenameForLanguage(
+  currentFilename: string,
+  targetLanguage: WorkspaceLanguage,
+  fallbackPythonFilename: string = 'snippet.py'
+): string {
+  const trimmed = currentFilename.trim();
+  const targetOption = WORKSPACE_LANGUAGES.find((item) => item.id === targetLanguage);
+  const targetExt = targetOption?.defaultExtension ?? '.py';
+
+  if (!trimmed) {
+    return getDefaultFilenameForLanguage(targetLanguage, fallbackPythonFilename);
+  }
+
+  const knownExtMatch = /\.(py|js|mjs|cjs|jsx|ts|tsx)$/i;
+  if (knownExtMatch.test(trimmed)) {
+    return trimmed.replace(knownExtMatch, targetExt);
+  }
+  return trimmed;
 }
 
 export function getUtf8ByteLength(text: string): number {

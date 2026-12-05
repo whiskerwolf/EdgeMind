@@ -292,7 +292,7 @@ export const TestIntelligencePage: React.FC = () => {
               Unsupported Workspace Language ({workspaceLanguage})
             </p>
             <p className="text-xs text-em-text-muted mt-0.5 leading-relaxed">
-              EdgeMind static analysis and Adaptive Test Intelligence only support Python source code. Switch Workspace language to Python 3 or upload a Python module to analyze.
+              Adaptive Test Intelligence currently supports Python source code and pytest suites. Switch Workspace language to Python 3 or upload a Python module to analyze.
             </p>
           </div>
         </div>

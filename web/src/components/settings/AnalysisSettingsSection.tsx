@@ -146,8 +146,8 @@ export const AnalysisSettingsSection: React.FC<AnalysisSettingsSectionProps> = (
           </div>
         </div>
         <p className="text-[11px] text-em-text-muted">
-          Arbitrary code execution is permanently disabled on the API. JavaScript and TypeScript
-          remain disabled in the static analyzer and cannot be enabled via client settings.
+          Arbitrary code execution is permanently disabled on the API. Python and JavaScript static
+          analyzers run in-memory; TypeScript remains disabled and cannot be enabled via client settings.
         </p>
       </div>
     </section>
