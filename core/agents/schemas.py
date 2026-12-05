@@ -362,7 +362,11 @@ class AgentAnalyzeRequest(BaseModel):
     )
     mode: Optional[str] = Field(
         default="agent",
-        description="Analysis execution mode: 'agent' (AI multi-step agent) or 'static_only' (deterministic static analysis)",
+        description="Analysis execution mode: 'agent' (auto fast/deep), 'fast', 'deep' (full multi-turn), or 'static_only'",
+    )
+    fast_path: bool = Field(
+        default=True,
+        description="Enable single-pass baseline-first fast path when problem baseline & constraints are complete",
     )
     static_only: bool = Field(
         default=True,
@@ -401,6 +405,31 @@ class AgentAnalyzeRequest(BaseModel):
         if v is not True:
             raise ValueError("Runtime code execution is disabled; static_only must be True.")
         return v
+
+
+class AICandidateSuggestion(BaseModel):
+    """Compact structured edge-case candidate returned by fast-path AI synthesis."""
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(..., min_length=1, max_length=120, description="Short scenario label")
+    input_json: str = Field(..., min_length=2, max_length=600, description="JSON object mapping parameter names to candidate values")
+    targeted_gap: str = Field(default="ai_discovered", min_length=1, max_length=120, description="Targeted gap category")
+    reason: str = Field(default="Boundary edge case.", min_length=1, max_length=300, description="Concise rationale")
+    validity: str = Field(default="UNVERIFIED", description="VALID, PROBE_OUT_OF_BOUNDS, or UNVERIFIED")
+    expected_output: Optional[str] = Field(default="UNVERIFIED", description="UNVERIFIED unless safely derivable")
+
+
+class FastEdgeCaseSynthesis(BaseModel):
+    """Compact structured output for single-pass fast-path edge-case synthesis."""
+    model_config = ConfigDict(extra="ignore")
+
+    summary: str = Field(..., min_length=1, max_length=500, description="Concise 1-2 sentence technical summary")
+    priority_risks: List[str] = Field(default_factory=list, max_length=4, description="Top 2-4 boundary risks")
+    additional_candidates: List[AICandidateSuggestion] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Up to 3 novel edge-case inputs not already duplicated by baseline/deterministic cases",
+    )
 
 
 class AgentAnalyzeResponse(BaseModel):
@@ -472,6 +501,10 @@ class SSEEventType(str, Enum):
     """Defined event types for the EdgeMind SSE streaming response."""
     STATUS = "status"
     ANALYSIS_STARTED = "analysis_started"
+    BASELINE_READY = "baseline_ready"
+    GAPS_DETECTED = "gaps_detected"
+    CANDIDATES_GENERATED = "candidates_generated"
+    RANKING_COMPLETED = "ranking_completed"
     TOOL_STARTED = "tool_started"
     TOOL_COMPLETED = "tool_completed"
     PROGRESS = "progress"

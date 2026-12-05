@@ -121,6 +121,9 @@ class Settings(BaseSettings):
     agent_max_tool_calls: int = Field(default=15, description="Maximum total tool executions allowed per agent session")
     agent_tool_timeout: float = Field(default=10.0, description="Per-tool execution timeout in seconds")
     agent_session_timeout: float = Field(default=90.0, description="Maximum total wall-clock timeout for an agent session in seconds")
+    agent_fast_path_enabled: bool = Field(default=True, description="Enable baseline-first single-round fast path for straightforward problems")
+    agent_fast_path_max_tokens: int = Field(default=135, description="Compact output token ceiling for fast-path edge-case synthesis")
+    agent_fast_path_timeout: float = Field(default=22.0, description="Bounded AI timeout in seconds on fast-path calls before falling back cleanly to deterministic analysis")
     agent_pricing_version: str = Field(default="2026-11-01", description="Default pricing catalog version for API cost calculation")
     agent_enable_local_token_estimates: bool = Field(default=False, description="Whether to compute clearly labeled local token estimates when provider metadata is absent")
 

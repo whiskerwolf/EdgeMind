@@ -157,6 +157,8 @@ class BaseAgentProvider(ABC):
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
         response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> AgentStepResult:
         """
         Request the next reasoning step from the provider.
@@ -169,13 +171,23 @@ class BaseAgentProvider(ABC):
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
+        response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ):
         """
         Stream reasoning chunks.
         Yields `str` for incremental content chunks,
         and finally yields `AgentStepResult` as the complete step result.
         """
-        res = await self.chat_completion(messages, tools, temperature)
+        res = await self.chat_completion(
+            messages,
+            tools,
+            temperature,
+            response_schema=response_schema,
+            max_tokens=max_tokens,
+            timeout_seconds=timeout_seconds,
+        )
         if res.content:
             yield res.content
         yield res
@@ -211,6 +223,8 @@ class MockAgentProvider(BaseAgentProvider):
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
         response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> AgentStepResult:
         # Record invocation for test assertion
         self.call_history.append({
@@ -218,6 +232,8 @@ class MockAgentProvider(BaseAgentProvider):
             "tools": tools,
             "temperature": temperature,
             "response_schema": response_schema.__name__ if response_schema else None,
+            "max_tokens": max_tokens,
+            "timeout_seconds": timeout_seconds,
         })
 
         if not self._steps:
@@ -242,12 +258,18 @@ class MockAgentProvider(BaseAgentProvider):
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
+        response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ):
         """Deterministic streaming for automated testing."""
         self.call_history.append({
             "messages": messages,
             "tools": tools,
             "temperature": temperature,
+            "response_schema": response_schema.__name__ if response_schema else None,
+            "max_tokens": max_tokens,
+            "timeout_seconds": timeout_seconds,
         })
 
         if not self._steps:
@@ -339,6 +361,8 @@ class LiveAgentProvider(BaseAgentProvider):
         messages: List[Dict[str, Any]],
         temperature: float,
         response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> AgentStepResult:
         """Execute non-streaming completion against native Gemini generateContent REST API."""
         system_parts: List[str] = []
@@ -354,6 +378,8 @@ class LiveAgentProvider(BaseAgentProvider):
                 contents.append({"role": gemini_role, "parts": [{"text": text}]})
 
         generation_config: Dict[str, Any] = {"temperature": temperature}
+        if max_tokens is not None and max_tokens > 0:
+            generation_config["maxOutputTokens"] = int(max_tokens)
         if response_schema is not None:
             generation_config["responseMimeType"] = "application/json"
             generation_config["responseSchema"] = build_gemini_response_schema(response_schema)
@@ -371,8 +397,9 @@ class LiveAgentProvider(BaseAgentProvider):
             "Content-Type": "application/json",
         }
 
+        effective_timeout = min(self._timeout, float(timeout_seconds)) if timeout_seconds else self._timeout
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=effective_timeout, transport=self._transport) as client:
                 response = await client.post(endpoint, headers=headers, json=payload)
 
                 if response.status_code != 200:
@@ -466,6 +493,8 @@ class LiveAgentProvider(BaseAgentProvider):
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
         response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> AgentStepResult:
         if not self._api_key or not str(self._api_key).strip():
             logger.info("LiveAgentProvider: No API key configured. Returning unavailable status.")
@@ -482,6 +511,8 @@ class LiveAgentProvider(BaseAgentProvider):
                 messages=messages,
                 temperature=temperature,
                 response_schema=response_schema,
+                max_tokens=max_tokens,
+                timeout_seconds=timeout_seconds,
             )
 
         headers = {
@@ -495,6 +526,9 @@ class LiveAgentProvider(BaseAgentProvider):
             "temperature": temperature,
         }
 
+        if max_tokens is not None and max_tokens > 0:
+            payload["max_tokens"] = int(max_tokens)
+
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -502,8 +536,9 @@ class LiveAgentProvider(BaseAgentProvider):
         if response_schema is not None:
             payload["response_format"] = build_openai_response_format(response_schema)
 
+        effective_timeout = min(self._timeout, float(timeout_seconds)) if timeout_seconds else self._timeout
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=effective_timeout, transport=self._transport) as client:
                 response = await client.post(
                     f"{self._base_url.rstrip('/')}/chat/completions",
                     headers=headers,
@@ -739,6 +774,9 @@ class LiveAgentProvider(BaseAgentProvider):
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
+        response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ):
         """
         Live streaming chat completion via OpenAI-compatible SSE streaming.
@@ -756,6 +794,19 @@ class LiveAgentProvider(BaseAgentProvider):
             )
             return
 
+        if self._is_native_gemini() and not tools:
+            res = await self._chat_completion_gemini(
+                messages=messages,
+                temperature=temperature,
+                response_schema=response_schema,
+                max_tokens=max_tokens,
+                timeout_seconds=timeout_seconds,
+            )
+            if res.content:
+                yield res.content
+            yield res
+            return
+
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -769,12 +820,19 @@ class LiveAgentProvider(BaseAgentProvider):
             "stream_options": {"include_usage": True},
         }
 
+        if max_tokens is not None and max_tokens > 0:
+            payload["max_tokens"] = int(max_tokens)
+
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
+        if response_schema is not None:
+            payload["response_format"] = build_openai_response_format(response_schema)
+
+        effective_timeout = min(self._timeout, float(timeout_seconds)) if timeout_seconds else self._timeout
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=effective_timeout, transport=self._transport) as client:
                 async with client.stream(
                     "POST",
                     f"{self._base_url.rstrip('/')}/chat/completions",
@@ -1185,17 +1243,26 @@ class OllamaAgentProvider(BaseAgentProvider):
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
         response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> AgentStepResult:
         """Execute a non-streaming chat completion request against Ollama /api/chat."""
+        effective_num_predict = (
+            min(int(max_tokens), int(self._num_predict))
+            if max_tokens is not None and max_tokens > 0
+            else self._num_predict
+        )
+        effective_timeout = min(self._timeout, float(timeout_seconds)) if timeout_seconds else self._timeout
         payload: Dict[str, Any] = {
             "model": self._model,
             "messages": self._format_messages(messages),
             "stream": False,
             "think": False,
+            "keep_alive": "10m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": 4096,
-                "num_predict": self._num_predict,
+                "num_ctx": 2048 if not tools else 4096,
+                "num_predict": effective_num_predict,
             },
         }
         if tools:
@@ -1208,7 +1275,7 @@ class OllamaAgentProvider(BaseAgentProvider):
         endpoint = f"{self._base_url}/api/chat"
 
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=effective_timeout, transport=self._transport) as client:
                 response = await client.post(endpoint, json=payload)
 
                 # Graceful fallback if model/server rejects structured format schema with 400
@@ -1342,188 +1409,216 @@ class OllamaAgentProvider(BaseAgentProvider):
             model=model_name,
         )
 
+    async def _consume_ollama_stream(self, response: httpx.Response):
+        """Consume an Ollama NDJSON streaming response into safe text chunks + terminal AgentStepResult."""
+        if response.status_code == 404:
+            raw_bytes = await response.aread()
+            sanitized_err = self._sanitize(raw_bytes.decode("utf-8", errors="replace"))
+            yield AgentStepResult(
+                content=f"Ollama model '{self._model}' was not found. Please verify `ollama pull {self._model}`.",
+                finish_reason="error",
+                error=f"Model not found: {sanitized_err}",
+                error_type="model_not_found",
+                status_code=404,
+            )
+            return
+
+        if response.status_code == 400:
+            raw_bytes = await response.aread()
+            sanitized_err = self._sanitize(raw_bytes.decode("utf-8", errors="replace"))
+            yield AgentStepResult(
+                content="Ollama rejected request (HTTP 400): Invalid request format or parameters.",
+                finish_reason="error",
+                error=f"Invalid request: HTTP 400 {sanitized_err}",
+                error_type="invalid_request",
+                status_code=400,
+            )
+            return
+
+        if response.status_code != 200:
+            raw_bytes = await response.aread()
+            sanitized_err = self._sanitize(raw_bytes.decode("utf-8", errors="replace"))
+            yield AgentStepResult(
+                content=f"Ollama inference error (HTTP {response.status_code}).",
+                finish_reason="error",
+                error=f"Server error: HTTP {response.status_code} {sanitized_err}",
+                error_type="server_error",
+                status_code=response.status_code,
+            )
+            return
+
+        accumulated_content: List[str] = []
+        accumulated_tool_calls: List[ToolCall] = []
+        prompt_eval_count = None
+        eval_count = None
+        done_reason = None
+        model_name = self._model
+        stream_interrupted = False
+        think_filter = ThinkTagFilter()
+
+        try:
+            async for line in response.aiter_lines():
+                if not line or not line.strip():
+                    continue
+
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                model_name = chunk.get("model") or model_name
+                msg = chunk.get("message") or {}
+
+                chunk_tcs = msg.get("tool_calls") or []
+                for tc in chunk_tcs:
+                    fn = tc.get("function") or {}
+                    call_id = tc.get("id") or f"call_{uuid.uuid4().hex[:12]}"
+                    name = fn.get("name", "")
+                    args = fn.get("arguments", {})
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except Exception:
+                            pass
+                    accumulated_tool_calls.append(ToolCall(id=call_id, name=name, arguments=args))
+
+                raw_chunk = msg.get("content")
+                if raw_chunk:
+                    safe_chunk = think_filter.filter(raw_chunk)
+                    if safe_chunk:
+                        accumulated_content.append(safe_chunk)
+                        yield safe_chunk
+
+                if chunk.get("done") is True:
+                    prompt_eval_count = chunk.get("prompt_eval_count")
+                    eval_count = chunk.get("eval_count")
+                    done_reason = chunk.get("done_reason")
+                    break
+
+        except (httpx.RequestError, httpx.HTTPError, asyncio.CancelledError) as exc:
+            logger.warning(f"Ollama stream severed before completion: {exc}")
+            stream_interrupted = True
+
+        flushed = think_filter.flush()
+        if flushed:
+            accumulated_content.append(flushed)
+            yield flushed
+
+        req_id = f"ollama_{uuid.uuid4().hex[:12]}"
+        usage = None
+        if stream_interrupted:
+            usage = TokenUsage(
+                prompt_tokens=None,
+                completion_tokens=None,
+                total_tokens=None,
+                model=model_name,
+                provider="ollama",
+                request_id=req_id,
+                usage_source=UsageSource.UNAVAILABLE,
+                estimated_cost_usd=None,
+                pricing_version=None,
+                is_estimated_cost_known=False,
+            )
+        elif prompt_eval_count is not None or eval_count is not None:
+            p_tok = int(prompt_eval_count or 0)
+            c_tok = int(eval_count or 0)
+            usage = TokenUsage(
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=p_tok + c_tok,
+                model=model_name,
+                provider="ollama",
+                request_id=req_id,
+                usage_source=UsageSource.LOCAL_INFERENCE,
+                estimated_cost_usd=None,
+                pricing_version=None,
+                is_estimated_cost_known=False,
+            )
+
+        finish_reason = (
+            "interrupted" if stream_interrupted
+            else ("tool_calls" if accumulated_tool_calls
+            else (done_reason if done_reason else "stop"))
+        )
+        final_content = self._clean_content("".join(accumulated_content)) if accumulated_content else None
+
+        yield AgentStepResult(
+            content=final_content,
+            thought=None,
+            tool_calls=accumulated_tool_calls,
+            finish_reason=finish_reason,
+            error="Streaming connection interrupted before completion." if stream_interrupted else None,
+            error_type="interrupted_stream" if stream_interrupted else None,
+            usage=usage,
+            request_id=req_id,
+            model=model_name,
+        )
+
     async def chat_completion_stream(
         self,
         messages: List[Dict[str, Any]],
         tools: List[Dict[str, Any]],
         temperature: float = 0.0,
+        response_schema: Optional[Type[BaseModel]] = None,
+        max_tokens: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
     ):
         """
         Stream reasoning chunks from Ollama /api/chat.
         Yields str for user-facing content chunks (suppressing internal thinking),
         and finally yields AgentStepResult containing complete execution metadata.
         """
+        effective_num_predict = (
+            min(int(max_tokens), int(self._num_predict))
+            if max_tokens is not None and max_tokens > 0
+            else self._num_predict
+        )
+        effective_timeout = min(self._timeout, float(timeout_seconds)) if timeout_seconds else self._timeout
         payload: Dict[str, Any] = {
             "model": self._model,
             "messages": self._format_messages(messages),
             "stream": True,
             "think": False,
+            "keep_alive": "10m",
             "options": {
                 "temperature": temperature,
-                "num_ctx": 4096,
-                "num_predict": self._num_predict,
+                "num_ctx": 2048 if not tools else 4096,
+                "num_predict": effective_num_predict,
             },
         }
         if tools:
             payload["tools"] = tools
 
+        use_structured_format = response_schema is not None and self._supports_structured_output()
+        if use_structured_format:
+            payload["format"] = build_openai_response_format(response_schema)["json_schema"]["schema"]
+
         endpoint = f"{self._base_url}/api/chat"
 
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=effective_timeout, transport=self._transport) as client:
                 async with client.stream("POST", endpoint, json=payload) as response:
-                    if response.status_code == 404:
-                        raw_bytes = await response.aread()
-                        sanitized_err = self._sanitize(raw_bytes.decode("utf-8", errors="replace"))
-                        yield AgentStepResult(
-                            content=f"Ollama model '{self._model}' was not found. Please verify `ollama pull {self._model}`.",
-                            finish_reason="error",
-                            error=f"Model not found: {sanitized_err}",
-                            error_type="model_not_found",
-                            status_code=404,
+                    if response.status_code == 400 and use_structured_format:
+                        logger.info(
+                            "Ollama stream rejected schema format for model '%s'; retrying without 'format'.",
+                            self._model,
                         )
+                        await response.aread()
+                        fallback_payload = dict(payload)
+                        fallback_payload.pop("format", None)
+                        async with client.stream("POST", endpoint, json=fallback_payload) as retry_response:
+                            async for item in self._consume_ollama_stream(retry_response):
+                                yield item
                         return
 
-                    if response.status_code == 400:
-                        raw_bytes = await response.aread()
-                        sanitized_err = self._sanitize(raw_bytes.decode("utf-8", errors="replace"))
-                        yield AgentStepResult(
-                            content="Ollama rejected request (HTTP 400): Invalid request format or parameters.",
-                            finish_reason="error",
-                            error=f"Invalid request: HTTP 400 {sanitized_err}",
-                            error_type="invalid_request",
-                            status_code=400,
-                        )
-                        return
+                    async for item in self._consume_ollama_stream(response):
+                        yield item
 
-                    if response.status_code != 200:
-                        raw_bytes = await response.aread()
-                        sanitized_err = self._sanitize(raw_bytes.decode("utf-8", errors="replace"))
-                        yield AgentStepResult(
-                            content=f"Ollama inference error (HTTP {response.status_code}).",
-                            finish_reason="error",
-                            error=f"Server error: HTTP {response.status_code} {sanitized_err}",
-                            error_type="server_error",
-                            status_code=response.status_code,
-                        )
-                        return
-
-                    accumulated_content: List[str] = []
-                    accumulated_tool_calls: List[ToolCall] = []
-                    prompt_eval_count = None
-                    eval_count = None
-                    done_reason = None
-                    model_name = self._model
-                    stream_interrupted = False
-                    think_filter = ThinkTagFilter()
-
-                    try:
-                        async for line in response.aiter_lines():
-                            if not line or not line.strip():
-                                continue
-
-                            try:
-                                chunk = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
-
-                            model_name = chunk.get("model") or model_name
-                            msg = chunk.get("message") or {}
-
-                            # 1. Check for tool_calls in chunk
-                            chunk_tcs = msg.get("tool_calls") or []
-                            for tc in chunk_tcs:
-                                fn = tc.get("function") or {}
-                                call_id = tc.get("id") or f"call_{uuid.uuid4().hex[:12]}"
-                                name = fn.get("name", "")
-                                args = fn.get("arguments", {})
-                                if isinstance(args, str):
-                                    try:
-                                        args = json.loads(args)
-                                    except Exception:
-                                        pass
-                                accumulated_tool_calls.append(ToolCall(id=call_id, name=name, arguments=args))
-
-                            # 2. Content chunk: filter out <think> tags, and ignore msg["thinking"]
-                            raw_chunk = msg.get("content")
-                            if raw_chunk:
-                                safe_chunk = think_filter.filter(raw_chunk)
-                                if safe_chunk:
-                                    accumulated_content.append(safe_chunk)
-                                    yield safe_chunk
-
-                            # 3. Terminal metrics
-                            if chunk.get("done") is True:
-                                prompt_eval_count = chunk.get("prompt_eval_count")
-                                eval_count = chunk.get("eval_count")
-                                done_reason = chunk.get("done_reason")
-                                break
-
-                    except (httpx.RequestError, httpx.HTTPError, asyncio.CancelledError) as exc:
-                        logger.warning(f"Ollama stream severed before completion: {exc}")
-                        stream_interrupted = True
-
-                    # Flush any pending safe text from the think filter
-                    flushed = think_filter.flush()
-                    if flushed:
-                        accumulated_content.append(flushed)
-                        yield flushed
-
-                    req_id = f"ollama_{uuid.uuid4().hex[:12]}"
-                    usage = None
-                    if stream_interrupted:
-                        usage = TokenUsage(
-                            prompt_tokens=None,
-                            completion_tokens=None,
-                            total_tokens=None,
-                            model=model_name,
-                            provider="ollama",
-                            request_id=req_id,
-                            usage_source=UsageSource.UNAVAILABLE,
-                            estimated_cost_usd=None,
-                            pricing_version=None,
-                            is_estimated_cost_known=False,
-                        )
-                    elif prompt_eval_count is not None or eval_count is not None:
-                        p_tok = int(prompt_eval_count or 0)
-                        c_tok = int(eval_count or 0)
-                        usage = TokenUsage(
-                            prompt_tokens=p_tok,
-                            completion_tokens=c_tok,
-                            total_tokens=p_tok + c_tok,
-                            model=model_name,
-                            provider="ollama",
-                            request_id=req_id,
-                            usage_source=UsageSource.LOCAL_INFERENCE,
-                            estimated_cost_usd=None,
-                            pricing_version=None,
-                            is_estimated_cost_known=False,
-                        )
-
-                    finish_reason = (
-                        "interrupted" if stream_interrupted
-                        else ("tool_calls" if accumulated_tool_calls
-                        else (done_reason if done_reason else "stop"))
-                    )
-                    final_content = self._clean_content("".join(accumulated_content)) if accumulated_content else None
-
-                    yield AgentStepResult(
-                        content=final_content,
-                        thought=None,
-                        tool_calls=accumulated_tool_calls,
-                        finish_reason=finish_reason,
-                        error="Streaming connection interrupted before completion." if stream_interrupted else None,
-                        error_type="interrupted_stream" if stream_interrupted else None,
-                        usage=usage,
-                        request_id=req_id,
-                        model=model_name,
-                    )
-
-        except httpx.TimeoutException as exc:
+        except httpx.TimeoutException:
             yield AgentStepResult(
-                content=f"Local Ollama request timed out after {self._timeout}s.",
+                content=f"Local Ollama request timed out after {effective_timeout}s.",
                 finish_reason="error",
-                error=f"Request timeout: exceeded {self._timeout}s",
+                error=f"Request timeout: exceeded {effective_timeout}s",
                 error_type="timeout",
                 status_code=504,
             )
