@@ -648,3 +648,11 @@ Created a comprehensive operations manual detailing:
   - `deploy.sh`: End-to-end zero-downtime deployment, migration execution through revision 008, Ollama model preloading (`qwen3:4b`, `all-minilm:latest`), and health check polling.
   - `setup-firewall.sh`: Standalone host firewall hardening.
 - **GitHub Actions Deployment Pipeline (`.github/workflows/deploy-oci.yml`)**: Manual `workflow_dispatch` trigger, least-privilege `permissions: contents: read`, zero secret logging, and remote execution via SSH.
+
+---
+
+## 16. JavaScript Hoisting Analysis & React Workspace Integration (Concept #26)
+
+- **Backend Static Analyzer**: `core/js_hoisting.py`, `core/service.py`, `core/analyzer.py`, and `core/schemas.py` provide pure-Python static lexical/scope hoisting and TDZ analysis (`VarHoistingWarning`, `TemporalDeadZoneError`, `FunctionExpressionHoistingError`, `ClassHoistingError`, `BlockScopeError`) via `POST /api/v1/analyze` without executing user code.
+- **Frontend Workspace Support**: `web/src/utils/workspaceConfig.ts`, `web/src/pages/WorkspacePage.tsx`, `web/src/context/AnalysisContext.tsx`, `web/src/api/client.ts`, `web/src/components/workspace/CodeEditorPanel.tsx`, and `web/src/components/workspace/AnalysisControls.tsx` enable interactive JavaScript selection (`JavaScript (Hoisting AST)`), starter hoisting/TDZ sample insertion (`hoisting_demo.js`), `.js`/`.mjs`/`.cjs`/`.jsx` file extension detection, `language='javascript'` API submission (`snippet.js` default), and Workspace / Findings rendering.
+- **Scoped Limitations**: TypeScript stays disabled (`typescript`, `supported: false`), while AI Finding Diagnosis (`/api/v1/diagnose/stream`) and Adaptive Test Intelligence (`/api/v1/edgemind/analyze`) remain Python-scoped.

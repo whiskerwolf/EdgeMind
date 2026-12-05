@@ -56,19 +56,22 @@ let value = 10;
 
 ## Architecture & Pipeline Integration
 
-- **Analyzer Module**: [`core/js_hoisting.py`](file:///C:/Users/DELL/Projects/EdgeMind/core/js_hoisting.py) implements a zero-dependency pure-Python JavaScript lexical tokenizer (`tokenize_javascript`) and two-pass scope/AST analyzer (`_JsHoistingAnalyzer` / `check_js_hoisting`), running completely statically with zero code execution.
+- **Analyzer Module**: [`core/js_hoisting.py`](../../core/js_hoisting.py) implements a zero-dependency pure-Python JavaScript lexical tokenizer (`tokenize_javascript`) and two-pass scope/AST analyzer (`_JsHoistingAnalyzer` / `check_js_hoisting`), running completely statically with zero code execution.
 - **Pipeline Routing**:
-  - `analyze_code(...)` in [`core/service.py`](file:///C:/Users/DELL/Projects/EdgeMind/core/service.py) and `analyze_file(...)` in [`core/analyzer.py`](file:///C:/Users/DELL/Projects/EdgeMind/core/analyzer.py) detect `.js`, `.mjs`, `.cjs`, and `.jsx` filenames (or explicit `language="javascript"` in `AnalyzeCodeRequest` / `POST /api/v1/analyze`) and route directly to `check_js_hoisting` without invoking Python's `compile()`.
+  - `analyze_code(...)` in [`core/service.py`](../../core/service.py) and `analyze_file(...)` in [`core/analyzer.py`](../../core/analyzer.py) detect `.js`, `.mjs`, `.cjs`, and `.jsx` filenames (or explicit `language="javascript"` in `AnalyzeCodeRequest` / `POST /api/v1/analyze`) and route directly to `check_js_hoisting` without invoking Python's `compile()`.
   - Standard findings serialize into `AnalysisReport` (`detailed_errors`, `detailed_warnings`, `score`, `summary`) cleanly.
 - **Severity Mapping** (`core/analyzer.py`):
   - **Errors** (`ERROR_TYPES`): `TemporalDeadZoneError`, `FunctionExpressionHoistingError`, `ClassHoistingError`, `BlockScopeError`, `SyntaxError`.
   - **Warnings** (`WARNING_TYPES`): `VarHoistingWarning`.
+- **Web Dashboard Workspace Integration**:
+  - `WORKSPACE_LANGUAGES` in [`web/src/utils/workspaceConfig.ts`](../../web/src/utils/workspaceConfig.ts) enables `javascript` (`supported: true`, `'JavaScript (Hoisting AST)'`) along with the `js-hoisting` starter sample (`hoisting_demo.js`) and `.js`/`.mjs`/`.cjs`/`.jsx` extension detection.
+  - `WorkspacePage.tsx`, `AnalysisContext.tsx`, and `ApiClient.analyzeCode` submit explicit `language: 'javascript'` and `.js` filename labels (defaulting to `snippet.js`) to `POST /api/v1/analyze` and render findings in the Workspace Results and Findings Explorer UI.
 
 ---
 
 ## Known Limitations
 
 - **Intra-file static analysis only**: ES module cross-file `import`/`export` execution ordering is not resolved across multiple files.
-- **TypeScript syntax**: TypeScript-specific type annotations (`interface`, `type`, `as`, generics on expressions) are not supported by the JavaScript hoisting analyzer.
+- **TypeScript syntax**: TypeScript-specific type annotations (`interface`, `type`, `as`, generics on expressions) are not supported by the JavaScript hoisting analyzer and remain disabled in the frontend selector (`typescript`, `supported: false`).
 - **Dynamic call graphs inside functions**: Direct early calls (`helper()` before an outer `const x = 1`) are detected for top-level function declarations; deeply nested indirect/callback invocation chains (e.g. passing callbacks through event emitters) are intentionally excluded to avoid false positives.
-- **Web Dashboard Workspace Language Selector**: The React Workspace language dropdown remains Python-only (`workspaceConfig.ts`) unless analyzing persisted or API-submitted `.js` reports directly through the backend `POST /api/v1/analyze` endpoint or viewing returned `AnalysisReport` findings.
+- **Python-scoped secondary panels**: Single-turn AI Diagnosis (`POST /api/v1/diagnose/stream` via `buildDiagnosisRequest`) and Adaptive Test Intelligence (`POST /api/v1/edgemind/analyze`) remain scoped to Python source code and `pytest` test files.
