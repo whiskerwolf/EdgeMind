@@ -272,15 +272,20 @@ def normalize_test_cases_for_signature(
     problem_context: Optional[Any] = None,
 ) -> List[Any]:
     """
-    Normalize test cases to strictly match function-level parameter representation:
-    - Preserve raw STDIN separately on TestCase.raw_stdin.
-    - Parse array length correctly from STDIN or metadata.
-    - Map actual function parameters from code AST signature (e.g. ['ar']).
-    - Do not treat input-format metadata (e.g. 'n', 'm', 'k') as function parameters when
-      they represent collection length/size metadata.
-    - Ensure candidate inputs and existing test cases contain only actual function parameters.
+    Normalize test cases using the Unified Multi-Platform Input Format Model:
+    - Preserve raw STDIN separately on TestCase.raw_stdin without flattening newlines.
+    - Classify input format (FUNCTION_ARGUMENTS, ARRAY_WITH_LENGTH_PREFIX, SINGLE_VALUE_STDIN,
+      MULTIPLE_TEST_CASES, MULTILINE_STRUCTURED_INPUT, MATRIX_INPUT, STRING_INPUT,
+      MIXED_STRUCTURED_INPUT) and retain structured metadata.
+    - Map function parameters from AST signature or STDIN script variables when absent.
+    - Strip length-prefix metadata from input_data when matched to a collection parameter.
     """
     from core.test_intelligence.context_intelligence import _extract_ast_signature
+    from core.test_intelligence.input_format import (
+        InputFormatType,
+        classify_input_format,
+        parse_stdin_to_structured,
+    )
 
     if not test_cases:
         return test_cases
@@ -288,16 +293,31 @@ def normalize_test_cases_for_signature(
     ast_info = _extract_ast_signature(code) if code else {}
     ast_params = list(ast_info.get("parameters") or [])
 
-    # If code defines function params, update problem_context.parameters
     if ast_params and problem_context is not None:
         if hasattr(problem_context, "parameters"):
             problem_context.parameters = ast_params
         elif isinstance(problem_context, dict) and "parameters" in problem_context:
             problem_context["parameters"] = ast_params
 
-    # If code does not define function params, fall back to problem_context.parameters
-    if not ast_params and problem_context and getattr(problem_context, "parameters", None):
-        ast_params = list(problem_context.parameters)
+    if not ast_params and problem_context:
+        p_existing = (
+            getattr(problem_context, "parameters", None)
+            if not isinstance(problem_context, dict)
+            else problem_context.get("parameters")
+        )
+        if p_existing:
+            ast_params = list(p_existing)
+
+    platform = "local"
+    desc_text = ""
+    input_fmt_text = ""
+    if isinstance(problem_context, dict):
+        platform = str(problem_context.get("platform") or "local")
+        desc_text = str(problem_context.get("description") or "")
+        input_fmt_text = str(problem_context.get("input_format") or problem_context.get("inputFormat") or "")
+    elif problem_context is not None:
+        platform = str(getattr(problem_context, "platform", "local") or "local")
+        desc_text = str(getattr(problem_context, "description", "") or "")
 
     for tc in test_cases:
         if not hasattr(tc, "input_data") or not isinstance(tc.input_data, dict):
@@ -305,18 +325,21 @@ def normalize_test_cases_for_signature(
 
         keys = list(tc.input_data.keys())
 
-        # Check for case: {"n": "6\n1 2 3 4 10 11", "ar": [1, 2, 3, 4, 10, 11]}
-        # Or {"n": 6, "ar": [1, 2, 3, 4, 10, 11]}
+        # Unpack synthetic {"stdin": "..."} wrapper cleanly so script variables can be bound
+        if "stdin" in tc.input_data and len(tc.input_data) == 1 and isinstance(tc.input_data["stdin"], str):
+            if not getattr(tc, "raw_stdin", None):
+                tc.raw_stdin = tc.input_data["stdin"].strip("\r\n")
+            tc.input_data.pop("stdin", None)
+            keys = list(tc.input_data.keys())
+
         if ast_params:
             for k in keys:
                 if k not in ast_params:
                     val = tc.input_data[k]
-                    # Check if val is raw STDIN string
                     if isinstance(val, str) and ("\n" in val or any(c.isdigit() for c in val)):
                         if not tc.raw_stdin:
                             tc.raw_stdin = val.strip()
                         tc.input_data.pop(k, None)
-                    # Check if val is length count matching a collection parameter in ast_params
                     elif isinstance(val, (int, float)):
                         matched_coll = False
                         for p in ast_params:
@@ -329,41 +352,56 @@ def normalize_test_cases_for_signature(
                                     break
                         if not matched_coll and k.lower() in ("n", "m", "length", "count", "size"):
                             tc.input_data.pop(k, None)
-                    # Remove non-AST input format metadata
                     elif k.lower() in ("n", "m", "length", "count", "size") and any(
                         p in tc.input_data for p in ast_params
                     ):
                         tc.input_data.pop(k, None)
 
-        # If raw_stdin is present but input_data is empty or missing ast_params
-        if getattr(tc, "raw_stdin", None) and ast_params:
-            for p in ast_params:
-                if p not in tc.input_data:
-                    lines = [l.strip() for l in tc.raw_stdin.strip().split("\n") if l.strip()]
-                    if len(lines) >= 2:
-                        # Line 1: length, Line 2: array elements
-                        try:
-                            items = [int(x) if x.lstrip("-").isdigit() else float(x) for x in lines[1].split()]
-                            tc.input_data[p] = items
-                        except Exception:
-                            pass
-                    elif len(lines) == 1:
-                        # Single line: e.g. "4"
-                        line = lines[0]
-                        try:
-                            if line.lstrip("-").isdigit():
-                                tc.input_data[p] = int(line)
-                            else:
-                                tc.input_data[p] = line
-                        except Exception:
-                            pass
+        raw_stdin_val = getattr(tc, "raw_stdin", None)
+        if raw_stdin_val:
+            meta = parse_stdin_to_structured(
+                raw_stdin=raw_stdin_val,
+                ast_params=ast_params,
+                code=code,
+                input_format_text=input_fmt_text,
+                description=desc_text,
+                platform=platform,
+                extraction_source=str(getattr(tc.source, "value", tc.source)),
+            )
+            tc.input_format = meta.input_format.value
+            tc.input_metadata = meta.to_dict()
 
-        # If input_data has collection but raw_stdin is missing, reconstruct standard STDIN
-        if not getattr(tc, "raw_stdin", None) and ast_params:
+            if not tc.input_data and meta.parameter_mapping:
+                tc.input_data = dict(meta.parameter_mapping)
+            elif ast_params:
+                for p in ast_params:
+                    if p not in tc.input_data and p in meta.parameter_mapping:
+                        tc.input_data[p] = meta.parameter_mapping[p]
+
+            if not ast_params and tc.input_data and problem_context is not None:
+                inferred_names = list(tc.input_data.keys())
+                if hasattr(problem_context, "parameters") and not problem_context.parameters:
+                    problem_context.parameters = inferred_names
+                elif isinstance(problem_context, dict) and not problem_context.get("parameters"):
+                    problem_context["parameters"] = inferred_names
+
+        if not getattr(tc, "raw_stdin", None) and ast_params and platform in ("hackerrank", "codeforces"):
             for p in ast_params:
                 if p in tc.input_data and isinstance(tc.input_data[p], (list, tuple)):
                     tc.raw_stdin = f"{len(tc.input_data[p])}\n{' '.join(str(x) for x in tc.input_data[p])}"
                     break
+
+        if not getattr(tc, "input_format", None):
+            fmt = classify_input_format(
+                raw_stdin=getattr(tc, "raw_stdin", None),
+                input_data=tc.input_data,
+                ast_params=ast_params,
+                code=code,
+                input_format_text=input_fmt_text,
+                description=desc_text,
+                platform=platform,
+            )
+            tc.input_format = fmt.value
 
     return test_cases
 
@@ -465,6 +503,19 @@ def analyze_edgemind(
         for rc in ctx.constraint_spec.raw_constraints:
             if rc not in raw_constraints:
                 raw_constraints.append(rc)
+    if not raw_constraints and ctx.description:
+        import re as _re
+        c_sec_match = _re.search(
+            r"(?:^|\n)\s*(?:###?\s*)?Constraints?\s*:?\s*\n([\s\S]*?)(?=\n+\s*(?:Sample\s*(?:\d+|Input|Output|Cases?)|Examples?|Explanation|Subtasks?|Note)|$)",
+            ctx.description,
+            flags=_re.IGNORECASE,
+        )
+        if c_sec_match and c_sec_match.group(1):
+            for cline in c_sec_match.group(1).splitlines():
+                cline_s = cline.strip()
+                if cline_s and len(cline_s) < 250 and any(op in cline_s for op in ("<", ">", "<=", ">=", "\u2264", "\u2265", "10^")):
+                    if cline_s not in raw_constraints:
+                        raw_constraints.append(cline_s)
 
     if raw_constraints:
         parsed_spec, unresolved_constraints = parse_constraint_expressions(
@@ -511,6 +562,44 @@ def analyze_edgemind(
     if test_cases is not None:
         parsed_test_cases = parse_test_cases(test_cases)
         parsed_test_cases = normalize_test_cases_for_signature(parsed_test_cases, code=code, problem_context=ctx)
+
+    from core.test_intelligence.input_format import (
+        InputFormatType,
+        StructuredInputMetadata,
+        classify_input_format,
+        reconstruct_raw_stdin,
+    )
+
+    resolved_input_format: str = InputFormatType.FUNCTION_ARGUMENTS.value
+    resolved_input_meta: Optional[StructuredInputMetadata] = None
+    input_fmt_text = getattr(ctx, "input_format", "") or ""
+    if parsed_test_cases:
+        first_tc = parsed_test_cases[0]
+        if getattr(first_tc, "input_format", None):
+            resolved_input_format = str(first_tc.input_format)
+        else:
+            resolved_input_format = classify_input_format(
+                raw_stdin=getattr(first_tc, "raw_stdin", None),
+                input_data=getattr(first_tc, "input_data", None),
+                ast_params=ctx.parameters,
+                code=code,
+                input_format_text=input_fmt_text,
+                description=ctx.description or "",
+                platform=ctx.platform or "local",
+                constraints=raw_constraints,
+            ).value
+        if isinstance(getattr(first_tc, "input_metadata", None), dict):
+            resolved_input_meta = StructuredInputMetadata.from_dict(first_tc.input_metadata)
+    else:
+        resolved_input_format = classify_input_format(
+            ast_params=ctx.parameters,
+            code=code,
+            input_format_text=input_fmt_text,
+            description=ctx.description or "",
+            platform=ctx.platform or "local",
+            constraints=raw_constraints,
+        ).value
+    resolved_input_meta_dict = resolved_input_meta.to_dict() if resolved_input_meta else None
 
     # 8. Disclaimers & Provenance guarantees
     provenance_meta = {
@@ -623,6 +712,30 @@ def analyze_edgemind(
             unresolved_constraints=unresolved_constraints,
         )
 
+        is_stdin_ctx_fmt = resolved_input_format != InputFormatType.FUNCTION_ARGUMENTS.value
+        if is_stdin_ctx_fmt:
+            inferred_names = [p.name for p in inferred_params]
+            for cand in selected_cands:
+                cand.input_format = resolved_input_format
+                if not cand.raw_stdin:
+                    cand.raw_stdin = reconstruct_raw_stdin(
+                        cand.input_data,
+                        resolved_input_format,
+                        metadata=resolved_input_meta,
+                        ast_params=inferred_names,
+                        input_format_text=input_fmt_text,
+                    )
+            for ranked in ranked_cands:
+                ranked.candidate.input_format = resolved_input_format
+                if not ranked.candidate.raw_stdin:
+                    ranked.candidate.raw_stdin = reconstruct_raw_stdin(
+                        ranked.candidate.input_data,
+                        resolved_input_format,
+                        metadata=resolved_input_meta,
+                        ast_params=inferred_names,
+                        input_format_text=input_fmt_text,
+                    )
+
         context_disclaimer = (
             "These candidates are generated from available problem context. "
             "No public baseline examples were available. "
@@ -646,12 +759,16 @@ def analyze_edgemind(
             "analysis_mode": "CONTEXT_BASED",
             "baseline_available": False,
             "context_completeness": completeness,
+            "input_format": resolved_input_format,
+            "input_format_metadata": resolved_input_meta_dict,
             "identified_parameters": [p.to_dict() for p in inferred_params],
             "parsed_constraints": parsed_constraints_meta,
             "generation_status": "SUCCESS",
             "code_analysis": code_report,
             "test_intelligence": {
                 "existing_tests_analyzed": 0,
+                "input_format": resolved_input_format,
+                "input_format_metadata": resolved_input_meta_dict,
                 "detected_patterns": {},
                 "coverage_gaps": [],
                 "total_gaps": 0,
@@ -699,6 +816,7 @@ def analyze_edgemind(
     )))
 
     # Classify candidates into VALID, ROBUSTNESS PROBE, or CONSTRAINT VALIDITY UNKNOWN
+    is_stdin_fmt = resolved_input_format != InputFormatType.FUNCTION_ARGUMENTS.value
     for cand in ranking_result.selected_candidates:
         classification, reason = classify_candidate(
             cand,
@@ -709,6 +827,15 @@ def analyze_edgemind(
         )
         cand.classification = classification
         cand.classification_reason = reason
+        if is_stdin_fmt:
+            cand.input_format = resolved_input_format
+            if not cand.raw_stdin:
+                cand.raw_stdin = reconstruct_raw_stdin(
+                    cand.input_data,
+                    resolved_input_format,
+                    metadata=resolved_input_meta,
+                    ast_params=ctx.parameters,
+                )
 
     for ranked in ranking_result.ranked_candidates:
         classification, reason = classify_candidate(
@@ -720,6 +847,15 @@ def analyze_edgemind(
         )
         ranked.candidate.classification = classification
         ranked.candidate.classification_reason = reason
+        if is_stdin_fmt:
+            ranked.candidate.input_format = resolved_input_format
+            if not ranked.candidate.raw_stdin:
+                ranked.candidate.raw_stdin = reconstruct_raw_stdin(
+                    ranked.candidate.input_data,
+                    resolved_input_format,
+                    metadata=resolved_input_meta,
+                    ast_params=ctx.parameters,
+                )
 
     if not ctx.constraint_spec or not has_supplied_constraints:
         warnings.append(
@@ -735,12 +871,16 @@ def analyze_edgemind(
         "analysis_mode": "BASELINE_DRIVEN",
         "baseline_available": True,
         "context_completeness": completeness,
+        "input_format": resolved_input_format,
+        "input_format_metadata": resolved_input_meta_dict,
         "identified_parameters": [p.to_dict() for p in inferred_params],
         "parsed_constraints": parsed_constraints_meta,
         "generation_status": "SUCCESS",
         "code_analysis": code_report,
         "test_intelligence": {
             "existing_tests_analyzed": len(parsed_test_cases),
+            "input_format": resolved_input_format,
+            "input_format_metadata": resolved_input_meta_dict,
             "detected_patterns": profile.to_dict(),
             "coverage_gaps": [g.to_dict() for g in gap_result.gaps],
             "total_gaps": gap_result.total_gaps,

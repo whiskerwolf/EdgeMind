@@ -52,7 +52,30 @@
     if (lines.length > 1 && lines.every(l => l.includes("="))) {
       return lines.join(", ");
     }
-    return lines.join(" ");
+    return lines.join("\n");
+  }
+
+  function extractPreTextPreservingLines(preEl) {
+    if (!preEl) return "";
+    try {
+      if (typeof preEl.cloneNode === "function" && typeof preEl.querySelectorAll === "function") {
+        const clone = preEl.cloneNode(true);
+        clone.querySelectorAll("br").forEach(br => {
+          if (br.replaceWith && typeof document !== "undefined" && document.createTextNode) {
+            br.replaceWith(document.createTextNode("\n"));
+          }
+        });
+        clone.querySelectorAll("div, p, li, tr").forEach(blk => {
+          if (blk.appendChild && typeof document !== "undefined" && document.createTextNode) {
+            blk.appendChild(document.createTextNode("\n"));
+          }
+        });
+        const txt = (clone.textContent || "").replace(/\r\n/g, "\n").trim();
+        if (txt) return txt;
+      }
+    } catch {}
+    const fallback = (typeof preEl.innerText === "string" && preEl.innerText.trim() ? preEl.innerText : (preEl.textContent || ""));
+    return fallback.replace(/\r\n/g, "\n").trim();
   }
 
   function normalizeLatex(str) {
@@ -286,6 +309,13 @@
     }
   }
 
+  function isInsideExcludedContainer(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(
+      el.closest(".monaco-editor, .ace_editor, .cm-editor, .CodeMirror, nav, header, footer, [class*='submission' i], [id*='submission' i], [class*='comment' i], [class*='discuss' i], [class*='editorial' i], [id*='editorial' i], [class*='hint' i]")
+    );
+  }
+
   function isValidProblemTitle(t) {
     if (!t || typeof t !== "string") return false;
     const trimmed = t.trim();
@@ -399,18 +429,26 @@
         if (detectedLanguage !== "unknown") break;
       }
 
-      // 5. Constraints
+      // 5. Constraints (scoped to description container when available, falling back to document if empty)
+      const lcScope = descEl || document;
       const constraints = [];
-      const constraintHeaders = Array.from(
-        document.querySelectorAll("h1, h2, h3, h4, h5, h6, p, strong, b, em, div, span")
-      ).filter(el => {
-        const t = (el.textContent || "").trim().toLowerCase();
-        if (/^constraints:?$/i.test(t) || t.startsWith("constraints")) {
-          if (el.querySelector && el.querySelector("strong, b, em, span, h1, h2, h3, h4, h5, h6")) return false;
-          return true;
-        }
-        return false;
-      });
+      function findLcConstraintHeaders(root) {
+        return Array.from(
+          root && root.querySelectorAll ? root.querySelectorAll("h1, h2, h3, h4, h5, h6, p, strong, b, em, span") : []
+        ).filter(el => {
+          if (isInsideExcludedContainer(el)) return false;
+          const t = (el.textContent || "").trim().toLowerCase();
+          if (/^constraints:?$/i.test(t) || t.startsWith("constraints")) {
+            if (el.querySelector && el.querySelector("strong, b, em, span, h1, h2, h3, h4, h5, h6")) return false;
+            return true;
+          }
+          return false;
+        });
+      }
+      let constraintHeaders = findLcConstraintHeaders(lcScope);
+      if (constraintHeaders.length === 0 && lcScope !== document && typeof document !== "undefined") {
+        constraintHeaders = findLcConstraintHeaders(document);
+      }
 
       if (constraintHeaders.length > 0) {
         const header = constraintHeaders[0];
@@ -459,26 +497,35 @@
         });
       }
 
-      // 6. Public Examples
+      // 6. Public Examples (inputs + outputs, scoped to descEl when present)
       const sampleInputs = [];
-      const containerSelectors = [
-        ".example-block",
-        "div[class*='example-block']",
-        "div[class*='example_block']",
-        "[data-track-load='description_content'] pre",
-        ".elfjS pre",
-        "div[data-track-load] pre",
-        "pre",
-        "div[class*='example']"
-      ];
-      const blocks = Array.from(document.querySelectorAll(containerSelectors.join(", ")));
+      const sampleOutputs = [];
+      const containerSelectors = descEl
+        ? [".example-block", "div[class*='example-block']", "div[class*='example_block']", "pre", "div[class*='example']"]
+        : [
+            ".example-block",
+            "div[class*='example-block']",
+            "div[class*='example_block']",
+            "[data-track-load='description_content'] pre",
+            ".elfjS pre",
+            "div[data-track-load] pre"
+          ];
+      const blocks = Array.from(lcScope.querySelectorAll ? lcScope.querySelectorAll(containerSelectors.join(", ")) : [])
+        .filter(el => !isInsideExcludedContainer(el));
 
-      const exampleHeadings = Array.from(
-        document.querySelectorAll("strong, b, p, h4, h3, div")
-      ).filter(el => {
-        const t = (el.textContent || "").trim();
-        return /^example\s*\d+\s*:/i.test(t);
-      });
+      function findLcExampleHeadings(root) {
+        return Array.from(
+          root && root.querySelectorAll ? root.querySelectorAll("strong, b, p, h4, h3") : []
+        ).filter(el => {
+          if (isInsideExcludedContainer(el)) return false;
+          const t = (el.textContent || "").trim();
+          return /^example\s*\d+\s*:/i.test(t);
+        });
+      }
+      let exampleHeadings = findLcExampleHeadings(lcScope);
+      if (exampleHeadings.length === 0 && lcScope !== document && typeof document !== "undefined") {
+        exampleHeadings = findLcExampleHeadings(document);
+      }
 
       exampleHeadings.forEach(heading => {
         let sibling = heading.nextElementSibling;
@@ -495,6 +542,7 @@
       for (const block of blocks) {
         if (!block) continue;
         let extracted = "";
+        let extractedOut = "";
 
         const inputElements = typeof block.querySelectorAll === "function"
           ? Array.from(block.querySelectorAll("p, div, li")).filter(el => {
@@ -519,23 +567,26 @@
           }
         }
 
+        const blockText = (typeof block.innerText === "string" ? block.innerText : block.textContent) || "";
         if (!extracted) {
-          const blockText = (typeof block.innerText === "string" ? block.innerText : block.textContent) || "";
           const match = blockText.match(/(?:^|\b)Input\s*:\s*([\s\S]*?)(?=(?:Output\s*:|Explanation\s*:|$))/i);
           if (match && match[1]) {
             extracted = cleanInputString(match[1]);
           }
         }
+        const outMatch = blockText.match(/(?:^|\b)Output\s*:\s*([\s\S]*?)(?=(?:Explanation\s*:|Example\s*\d+|$))/i);
+        if (outMatch && outMatch[1]) {
+          extractedOut = outMatch[1].trim();
+        }
 
         if (extracted && !sampleInputs.includes(extracted)) {
           sampleInputs.push(extracted);
+          if (extractedOut) sampleOutputs.push(extractedOut);
         }
       }
 
       if (sampleInputs.length === 0) {
-        const descContainer = document.querySelector(
-          "[data-track-load='description_content'], .elfjS, div[class*='description'], div[class*='question-content']"
-        ) || document.body;
+        const descContainer = descEl || document.body;
         if (descContainer) {
           const descText = (typeof descContainer.innerText === "string" ? descContainer.innerText : descContainer.textContent) || "";
           const globalRegex = /(?:^|\b)Input\s*:\s*([\s\S]*?)(?=(?:Output\s*:|Explanation\s*:|\n\s*\n|$))/gi;
@@ -560,7 +611,7 @@
         language: detectedLanguage,
         constraints,
         sampleInputs,
-        sampleOutputs: []
+        sampleOutputs
       };
     }
   };
@@ -908,18 +959,27 @@
         });
       }
 
-      // 6. Sample Inputs and Outputs
+      // 6. Sample Inputs and Outputs (scoped to descEl when available, falling back to document)
+      const hrScope = descEl || document;
       const sampleInputs = [];
       const sampleOutputs = [];
 
-      const sampleInputHeadings = Array.from(
-        document.querySelectorAll("h1, h2, h3, h4, h5, strong, b, p, div")
-      ).filter(el => {
-        const t = (el.textContent || "").trim();
-        if (!/^sample\s+input(?:\s+\d+)?\s*:?$/i.test(t)) return false;
-        if (el.querySelector && el.querySelector("h1, h2, h3, h4, h5, strong, b")) return false;
-        return true;
-      });
+      function findHrSampleHeadings(root, regex) {
+        return Array.from(
+          root && root.querySelectorAll ? root.querySelectorAll("h1, h2, h3, h4, h5, strong, b, p, div") : []
+        ).filter(el => {
+          if (isInsideExcludedContainer(el)) return false;
+          const t = (el.textContent || "").trim();
+          if (!regex.test(t)) return false;
+          if (el.querySelector && el.querySelector("h1, h2, h3, h4, h5, strong, b")) return false;
+          return true;
+        });
+      }
+
+      let sampleInputHeadings = findHrSampleHeadings(hrScope, /^sample\s+input(?:\s+\d+)?\s*:?$/i);
+      if (sampleInputHeadings.length === 0 && hrScope !== document && typeof document !== "undefined") {
+        sampleInputHeadings = findHrSampleHeadings(document, /^sample\s+input(?:\s+\d+)?\s*:?$/i);
+      }
 
       sampleInputHeadings.forEach(heading => {
         let el = heading.nextElementSibling;
@@ -933,7 +993,7 @@
         while (el) {
           const pre = el.tagName === "PRE" ? el : (el.querySelector ? el.querySelector("pre, code") : null);
           if (pre) {
-            let val = (pre.textContent || "").trim();
+            let val = extractPreTextPreservingLines(pre);
             val = cleanHackerRankSampleInput(val);
             if (val && !sampleInputs.includes(val)) {
               sampleInputs.push(val);
@@ -944,14 +1004,19 @@
         }
       });
 
-      const sampleOutputHeadings = Array.from(
-        document.querySelectorAll("h1, h2, h3, h4, h5, strong, b, p, div")
-      ).filter(el => {
-        const t = (el.textContent || "").trim();
-        if (!/^sample\s+output(?:\s+\d+)?\s*:?$/i.test(t)) return false;
-        if (el.querySelector && el.querySelector("h1, h2, h3, h4, h5, strong, b")) return false;
-        return true;
-      });
+      // Fallback for HackerRank sample inputs if heading sibling layout differs
+      if (sampleInputs.length === 0 && hrScope.querySelectorAll) {
+        hrScope.querySelectorAll(".challenge_sample_input pre, [class*='sample_input' i] pre").forEach(pre => {
+          if (isInsideExcludedContainer(pre)) return;
+          const val = cleanHackerRankSampleInput(extractPreTextPreservingLines(pre));
+          if (val && !sampleInputs.includes(val)) sampleInputs.push(val);
+        });
+      }
+
+      let sampleOutputHeadings = findHrSampleHeadings(hrScope, /^sample\s+output(?:\s+\d+)?\s*:?$/i);
+      if (sampleOutputHeadings.length === 0 && hrScope !== document && typeof document !== "undefined") {
+        sampleOutputHeadings = findHrSampleHeadings(document, /^sample\s+output(?:\s+\d+)?\s*:?$/i);
+      }
 
       sampleOutputHeadings.forEach(heading => {
         let el = heading.nextElementSibling;
@@ -965,7 +1030,7 @@
         while (el) {
           const pre = el.tagName === "PRE" ? el : (el.querySelector ? el.querySelector("pre, code") : null);
           if (pre) {
-            const val = (pre.textContent || "").trim();
+            const val = extractPreTextPreservingLines(pre);
             if (val && !sampleOutputs.includes(val)) {
               sampleOutputs.push(val);
             }
@@ -1557,8 +1622,8 @@
               const el = /** @type {Element} */ (node);
               if (
                 el.matches &&
-                (el.matches(".example-block, [data-track-load], div[class*='description'], pre, .challenge-body-html, .problem-statement, .sample-tests") ||
-                  (el.querySelector && el.querySelector(".example-block, pre, [data-track-load], .challenge-body-html, .problem-statement, .sample-tests")))
+                (el.matches(".example-block, [data-track-load], div[class*='description'], pre, .challenge-body-html, .problem-statement, [class*='sample' i], table, .sample-tests") ||
+                  (el.querySelector && el.querySelector(".example-block, pre, [data-track-load], .challenge-body-html, .problem-statement, [class*='sample' i], table, .sample-tests")))
               ) {
                 relevant = true;
                 break;
@@ -1627,6 +1692,7 @@
       HackerRankAdapter,
       CodeforcesAdapter,
       parseCodeforcesUrl,
+      extractPreTextPreservingLines,
       saveCachedProblemContext,
       getCachedProblemContext,
       cfProblemCache,

@@ -49,6 +49,10 @@ from core.test_intelligence.synthesizer import (
     is_additive_relationship,
 )
 from core.test_intelligence.ranker import CandidateRanker, RankedCandidate
+from core.test_intelligence.input_format import (
+    _code_reads_stdin,
+    extract_stdin_variable_specs,
+)
 
 
 @dataclass
@@ -338,6 +342,220 @@ def _bind_parameter_constraints(
             param.allowed_characters = global_spec.allowed_characters
 
 
+def _infer_parameters_from_context_and_stdin(
+    code: str,
+    problem_context: Optional[ProblemContext],
+    spec: Optional[ConstraintSpec],
+    raw_constraints: List[str],
+) -> Tuple[List[InferredParameter], List[str]]:
+    """
+    Infer parameters deterministically from STDIN script AST, problem input_format,
+    constraints, and description when neither a function signature nor baseline samples exist.
+    Never invents parameters when evidence is absent.
+    """
+    limitations: List[str] = []
+    description = (problem_context.description if problem_context else "") or ""
+    input_fmt = (getattr(problem_context, "input_format", "") if problem_context else "") or ""
+    platform = (problem_context.platform if problem_context else "local") or "local"
+
+    stdin_specs = extract_stdin_variable_specs(code)
+    uses_stdin = _code_reads_stdin(code) or bool(stdin_specs)
+
+    combined_text = f"{input_fmt}\n{description}".strip()
+    combined_low = combined_text.lower()
+    is_stdin_context = uses_stdin or platform.lower() in ("hackerrank", "codeforces")
+
+    # Anti-hallucination gate: if no STDIN reads and no context text/constraints describe inputs, refuse cleanly
+    if not is_stdin_context and not input_fmt and not raw_constraints:
+        return [], ["Insufficient non-sample context: no function parameters, STDIN reads, or constraints detected."]
+    if not stdin_specs and not uses_stdin and not input_fmt and not raw_constraints and not description:
+        return [], ["No function signature, STDIN reads, input format, or constraints available."]
+
+    specs_by_lower: Dict[str, Dict[str, str]] = {
+        s["name"].lower(): s for s in stdin_specs
+    }
+
+    candidate_names: List[str] = []
+    inferred_structs: Dict[str, Tuple[str, str, Optional[str], str]] = {}
+
+    def _add_param(
+        name: str,
+        p_type: str,
+        struct: str,
+        elem_t: Optional[str],
+        src: str,
+    ) -> None:
+        clean = name.strip()
+        if not clean or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", clean):
+            return
+        low = clean.lower()
+        # Reuse matching STDIN script variable casing if present (e.g. script 'x' matches context 'X')
+        if low in specs_by_lower:
+            clean = specs_by_lower[low]["name"]
+        if not any(existing.lower() == low for existing in candidate_names):
+            candidate_names.append(clean)
+        if low not in inferred_structs or inferred_structs[low][0] == "unknown":
+            inferred_structs[low] = (p_type, struct, elem_t, src)
+
+    focus_text = input_fmt if input_fmt.strip() else description
+
+    # 1. Explicit multiple-scalar patterns in input format / description (e.g. "two space-separated integers X and Y")
+    multi_scalar_matches = re.findall(
+        r"(?:two|three|four|2|3|4)?\s*(?:space[- ]separated\s+|newline[- ]separated\s+|distinct\s+)?(?:integers?|numbers?|values?)\s+([A-Za-z][A-Za-z0-9_]*\s*(?:,\s*[A-Za-z][A-Za-z0-9_]*)*\s*(?:,?\s*\band\b\s*[A-Za-z][A-Za-z0-9_]*))",
+        focus_text,
+        flags=re.IGNORECASE,
+    )
+    english_stopwords = {
+        "that", "which", "from", "where", "between", "such", "with", "the", "each",
+        "both", "all", "are", "is", "of", "in", "on", "to", "for", "an",
+        "only", "line", "first", "second", "next", "same", "given", "denoted",
+    }
+    for grp in multi_scalar_matches:
+        tokens = [
+            t.strip()
+            for t in re.split(r"\s*,\s*|\s+\band\b\s+", grp, flags=re.IGNORECASE)
+            if t.strip()
+        ]
+        # Only accept concise identifier tokens (avoid sentence fragments / stopwords; preserve uppercase 'A')
+        if (
+            2 <= len(tokens) <= 4
+            and all(
+                re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,12}", t)
+                and t != "a"
+                and t.lower() not in english_stopwords
+                for t in tokens
+            )
+        ):
+            for t in tokens:
+                _add_param(t, "int", "scalar", None, "PROBLEM_CONTEXT")
+
+    # 2. Explicit matrix pattern (e.g. "N rows and M columns", "N x M matrix/grid")
+    if re.search(r"\b(?:matrix|grid)\b|\bn\s*[x×]\s*m\b|\br\s+rows\s+and\s+c\s+columns\b", combined_low):
+        _add_param("matrix", "int", "matrix_2d", "int", "PROBLEM_CONTEXT")
+
+    # 3. Explicit array pattern (e.g. "N space-separated integers A_1, A_2, ..., A_N", "array A of N integers")
+    arr_match = re.search(
+        r"\b(?:array|sequence|list)\s+(?:of\s+(?:[A-Za-z0-9_]+\s+)?(?:integers?|numbers?|elements?)\s+)?([A-Za-z][A-Za-z0-9_]{0,12})\b|"
+        r"\b[A-Za-z]\s+space[- ]separated\s+(?:integers?|numbers?|elements?)\s+([A-Za-z])[_\[]?1\b",
+        focus_text,
+        flags=re.IGNORECASE,
+    )
+    if arr_match:
+        arr_name = next((g for g in arr_match.groups() if g), None) or "arr"
+        _add_param(arr_name, "int", "array_1d", "int", "PROBLEM_CONTEXT")
+    elif re.search(r"\b[A-Za-z]\s+space[- ]separated\s+(?:integers?|numbers?|elements?)\b|\barray\s+of\s+[A-Za-z]\s+integers?\b", focus_text, flags=re.IGNORECASE):
+        if any(s["structure"] == "array_1d" for s in stdin_specs):
+            for s in stdin_specs:
+                if s["structure"] == "array_1d":
+                    _add_param(s["name"], s["param_type"], "array_1d", s["param_type"], "STDIN_SCRIPT")
+        else:
+            _add_param("arr", "int", "array_1d", "int", "PROBLEM_CONTEXT")
+
+    # 4. Single scalar integer or string in input format / description (e.g. "single integer N", "contains an integer N", "string S")
+    if not candidate_names:
+        for m in re.finditer(
+            r"\b(?:single|one|positive|non[- ]negative|given)?\s*(?:integer|number)\s+([A-Za-z][A-Za-z0-9_]{0,12})\b",
+            focus_text,
+            flags=re.IGNORECASE,
+        ):
+            tok = m.group(1)
+            if tok.lower() not in ("t", "test", "tests", "case", "cases", "line", "format", "input", "output", "and", "or", "is", "of", "the", "a", "an", "that", "which"):
+                _add_param(tok, "int", "scalar", None, "PROBLEM_CONTEXT")
+
+        for m in re.finditer(
+            r"\b(?:single|given|binary|lowercase|uppercase)?\s*string\s+([A-Za-z][A-Za-z0-9_]{0,12})\b",
+            focus_text,
+            flags=re.IGNORECASE,
+        ):
+            tok = m.group(1)
+            if tok.lower() not in ("of", "with", "that", "and", "the", "input", "output"):
+                _add_param(tok, "str", "scalar", None, "PROBLEM_CONTEXT")
+
+    # 5. Bind from parsed ConstraintSpec per-parameter bounds (skip pure test-case counter T when real params exist)
+    if spec and spec.param_specs:
+        non_t_keys = [k for k in spec.param_specs.keys() if k.lower() not in ("t", "testcases", "test_cases")]
+        # Only add constraint variables if either no params were found yet OR code/context also supports STDIN
+        if non_t_keys and (is_stdin_context or not candidate_names):
+            for p_key in non_t_keys:
+                p_sp = spec.param_specs[p_key]
+                inferred_has_arr = (
+                    f"{p_key}[i]" in " ".join(raw_constraints).lower()
+                    or f"{p_key}.length" in " ".join(raw_constraints).lower()
+                    or p_sp.min_length is not None
+                    or p_sp.max_length is not None
+                )
+                if inferred_has_arr:
+                    _add_param(p_key, "int", "array_1d", "int", "PROBLEM_CONTEXT")
+                elif p_sp.allowed_characters is not None:
+                    _add_param(p_key, "str", "scalar", None, "PROBLEM_CONTEXT")
+                elif p_sp.min_value is not None or p_sp.max_value is not None:
+                    # Skip pure length scalar N if array parameter already exists with matching length bound
+                    has_array_already = any(st[1] == "array_1d" for st in inferred_structs.values())
+                    if not (has_array_already and p_key.lower() in ("n", "m", "len", "size")):
+                        _add_param(p_key, "int", "scalar", None, "PROBLEM_CONTEXT")
+
+    # 6. Incorporate STDIN script variables from code (e.g. x, y = map(int, input().split()), n = int(input()))
+    if stdin_specs:
+        filtered_stdin = [
+            s for s in stdin_specs
+            if not (len(stdin_specs) > 1 and s["name"].lower() in ("t", "tests", "test_cases"))
+        ] or stdin_specs
+        has_array_already = any(st[1] == "array_1d" for st in inferred_structs.values())
+        for sp in filtered_stdin:
+            sp_low = sp["name"].lower()
+            if has_array_already and sp_low in ("n", "m", "len", "size") and sp["structure"] == "scalar":
+                continue
+            # Preserve multiple scalars discovered from context if script didn't split tuple unpacking
+            if len(candidate_names) >= 2 and sp["structure"] == "array_1d" and all(st[1] == "scalar" for st in inferred_structs.values()):
+                continue
+            _add_param(
+                sp["name"],
+                sp["param_type"],
+                sp["structure"],
+                sp["param_type"] if sp["structure"] == "array_1d" else None,
+                "STDIN_SCRIPT",
+            )
+
+    # 7. Anonymous STDIN read (e.g. `range(1, int(input()) + 1)`) with generic phrasing fallback
+    if not candidate_names and uses_stdin:
+        if re.search(r"\bint\s*\(\s*input\s*\(\s*\)\s*\)", code):
+            _add_param("n", "int", "scalar", None, "STDIN_SCRIPT")
+            limitations.append("Parameter name 'n' was inferred from anonymous int(input()) read.")
+        elif re.search(r"\binput\s*\(\s*\)\.split\s*\(", code):
+            if re.search(r"\b(?:two|pair)\b", combined_low):
+                _add_param("x", "int", "scalar", None, "STDIN_SCRIPT")
+                _add_param("y", "int", "scalar", None, "STDIN_SCRIPT")
+            else:
+                _add_param("s", "str", "scalar", None, "STDIN_SCRIPT")
+        elif re.search(r"\binput\s*\(\s*\)", code):
+            _add_param("s", "str", "scalar", None, "STDIN_SCRIPT")
+            limitations.append("Parameter name 's' was inferred from anonymous input() read.")
+
+    if not candidate_names:
+        return [], ["Could not identify input parameters from code, input format, constraints, or baseline samples."]
+
+    result: List[InferredParameter] = []
+    for name in candidate_names:
+        low = name.lower()
+        p_type, p_struct, elem_t, src = inferred_structs.get(low, ("unknown", "unknown", None, "PROBLEM_CONTEXT"))
+        param = InferredParameter(
+            name=name,
+            param_type=p_type,
+            structure=p_struct,
+            element_type=elem_t,
+            source=src,
+        )
+        _bind_parameter_constraints(param, raw_constraints, spec)
+        # Ensure context-inferred scalar/array carries explicit assumption note
+        if param.min_value is None and param.max_value is None and param.min_length is None and param.max_length is None:
+            limitations.append(
+                f"No numeric/length bounds detected for '{param.name}'; candidates use generic partition defaults."
+            )
+        result.append(param)
+
+    return result, limitations
+
+
 def infer_parameter_context(
     code: str,
     problem_context: Optional[ProblemContext],
@@ -354,6 +572,14 @@ def infer_parameter_context(
     """
     limitations: List[str] = []
     ast_info = _extract_ast_signature(code)
+
+    raw_constraints: List[str] = []
+    if problem_context and problem_context.constraints:
+        raw_constraints.extend(problem_context.constraints)
+    if spec and spec.raw_constraints:
+        for rc in spec.raw_constraints:
+            if rc not in raw_constraints:
+                raw_constraints.append(rc)
 
     param_names = list(ast_info.get("parameters") or [])
     inference_source = "AST_SIGNATURE"
@@ -376,16 +602,19 @@ def infer_parameter_context(
             inference_source = "BASELINE_SAMPLE"
 
     if not param_names:
-        limitations.append("No function parameters could be identified from code AST, problem context, or baseline samples.")
-        return [], limitations, "INSUFFICIENT"
-
-    raw_constraints: List[str] = []
-    if problem_context and problem_context.constraints:
-        raw_constraints.extend(problem_context.constraints)
-    if spec and spec.raw_constraints:
-        for rc in spec.raw_constraints:
-            if rc not in raw_constraints:
-                raw_constraints.append(rc)
+        ctx_inferred, ctx_limitations = _infer_parameters_from_context_and_stdin(
+            code=code,
+            problem_context=problem_context,
+            spec=spec,
+            raw_constraints=raw_constraints,
+        )
+        limitations.extend(ctx_limitations)
+        if not ctx_inferred:
+            return [], limitations, "INSUFFICIENT"
+        has_constraints = bool(raw_constraints or (spec and (
+            spec.min_value is not None or spec.max_value is not None or spec.min_length is not None or spec.max_length is not None or spec.min_rows is not None
+        )))
+        return ctx_inferred, limitations, ("DETECTED" if has_constraints else "PARTIAL")
 
     description = (problem_context.description if problem_context else "") or ""
     desc_lower = description.lower()
@@ -1152,6 +1381,7 @@ def synthesize_context_candidates(
 
             # --- Scalar Integer ---
             if p.structure == "scalar" and p.param_type == "int":
+                assumption_note = f"Assumes '{p_name}' is a scalar integer (source: {p.source}; unverified without execution)."
                 if min_v is not None:
                     c = copy.deepcopy(base_inputs)
                     c[p_name] = min_v
@@ -1161,10 +1391,25 @@ def synthesize_context_candidates(
                             source=TestCaseSource.GENERATED_TEST,
                             input_data=c,
                             label=f"Minimum constraint value for {p_name}",
-                            rationale=f"Boundary candidate targeting lower numerical bound ({min_v}) for {p_name}.",
+                            rationale=f"Boundary candidate targeting lower numerical bound ({min_v}) for {p_name}. {assumption_note}",
+                            relevance_score=0.95,
                             is_boundary=True,
                         )
                     )
+                    if max_v is None or min_v + 1 < max_v:
+                        c_near = copy.deepcopy(base_inputs)
+                        c_near[p_name] = min_v + 1
+                        candidates.append(
+                            TestCase(
+                                id=f"ctx-near-min-val-{p_name}",
+                                source=TestCaseSource.GENERATED_TEST,
+                                input_data=c_near,
+                                label=f"Near-minimum small integer for {p_name}",
+                                rationale=f"Small positive/near-lower-bound input ({min_v + 1}) for {p_name}. {assumption_note}",
+                                relevance_score=0.78,
+                                is_boundary=True,
+                            )
+                        )
                 if max_v is not None:
                     c = copy.deepcopy(base_inputs)
                     c[p_name] = max_v
@@ -1174,8 +1419,24 @@ def synthesize_context_candidates(
                             source=TestCaseSource.GENERATED_TEST,
                             input_data=c,
                             label=f"Maximum constraint value for {p_name}",
-                            rationale=f"Boundary candidate targeting upper numerical bound ({max_v}) for {p_name}.",
+                            rationale=f"Boundary candidate targeting upper numerical bound ({max_v}) for {p_name}. {assumption_note}",
+                            relevance_score=0.95,
                             is_boundary=True,
+                        )
+                    )
+                if min_v is not None and max_v is not None and (max_v - min_v) >= 4:
+                    mid_val = min_v + (max_v - min_v) // 2
+                    c_mid = copy.deepcopy(base_inputs)
+                    c_mid[p_name] = mid_val
+                    candidates.append(
+                        TestCase(
+                            id=f"ctx-mid-val-{p_name}",
+                            source=TestCaseSource.GENERATED_TEST,
+                            input_data=c_mid,
+                            label=f"Typical mid-range value for {p_name}",
+                            rationale=f"Representative valid interior value ({mid_val}) within [{min_v}, {max_v}] for {p_name}. {assumption_note}",
+                            relevance_score=0.82,
+                            is_boundary=False,
                         )
                     )
                 if (min_v is None or min_v <= 0) and (max_v is None or max_v >= 0):
@@ -1187,7 +1448,8 @@ def synthesize_context_candidates(
                             source=TestCaseSource.GENERATED_TEST,
                             input_data=c,
                             label=f"Zero value for {p_name}",
-                            rationale=f"Zero-value partition test for scalar parameter {p_name}.",
+                            rationale=f"Zero-value partition test for scalar parameter {p_name}. {assumption_note}",
+                            relevance_score=0.86,
                             is_boundary=True,
                         )
                     )
@@ -1200,10 +1462,31 @@ def synthesize_context_candidates(
                             source=TestCaseSource.GENERATED_TEST,
                             input_data=c,
                             label=f"Negative value for {p_name}",
-                            rationale=f"Negative value partition test for scalar parameter {p_name}.",
+                            rationale=f"Negative value partition test for scalar parameter {p_name}. {assumption_note}",
+                            relevance_score=0.80,
                             is_boundary=False,
                         )
                     )
+                if min_v is None and max_v is None:
+                    # Unconstrained scalar fallback: include small, moderate, and large values
+                    for suffix, val, desc in (
+                        ("small", 2, "Small positive scalar"),
+                        ("typical", 5, "Moderate positive scalar"),
+                        ("large", 1000, "Larger scalar value"),
+                    ):
+                        c_gen = copy.deepcopy(base_inputs)
+                        c_gen[p_name] = val
+                        candidates.append(
+                            TestCase(
+                                id=f"ctx-{suffix}-val-{p_name}",
+                                source=TestCaseSource.GENERATED_TEST,
+                                input_data=c_gen,
+                                label=f"{desc} for {p_name}",
+                                rationale=f"{desc} ({val}) for {p_name} (no explicit numerical bounds detected). {assumption_note}",
+                                relevance_score=0.72,
+                                is_boundary=False,
+                            )
+                        )
                 # Robustness probes
                 if min_v is not None:
                     c = copy.deepcopy(base_inputs)
@@ -1214,7 +1497,8 @@ def synthesize_context_candidates(
                             source=TestCaseSource.GENERATED_TEST,
                             input_data=c,
                             label=f"Underflow robustness probe for {p_name}",
-                            rationale=f"Deliberately violates lower bound ({min_v}) with value {min_v - 1}.",
+                            rationale=f"Deliberately violates lower bound ({min_v}) with value {min_v - 1}. {assumption_note}",
+                            relevance_score=0.70,
                             is_boundary=True,
                         )
                     )
@@ -1227,7 +1511,8 @@ def synthesize_context_candidates(
                             source=TestCaseSource.GENERATED_TEST,
                             input_data=c,
                             label=f"Overflow robustness probe for {p_name}",
-                            rationale=f"Deliberately violates upper bound ({max_v}) with value {max_v + 1}.",
+                            rationale=f"Deliberately violates upper bound ({max_v}) with value {max_v + 1}. {assumption_note}",
+                            relevance_score=0.70,
                             is_boundary=True,
                         )
                     )
@@ -1584,6 +1869,41 @@ def synthesize_context_candidates(
                             is_boundary=True,
                         )
                     )
+
+        # Multi-scalar combined boundary matrix (e.g. both scalars at max, asymmetric distinct scalars)
+        scalar_int_params = [p for p in parameters if p.structure == "scalar" and p.param_type == "int"]
+        if len(scalar_int_params) >= 2:
+            c_all_max = copy.deepcopy(base_inputs)
+            c_distinct = copy.deepcopy(base_inputs)
+            for idx_p, sp in enumerate(scalar_int_params):
+                s_min = int(sp.min_value) if sp.min_value is not None else 1
+                s_max = int(sp.max_value) if sp.max_value is not None else 100
+                c_all_max[sp.name] = s_max
+                span = max(1, s_max - s_min)
+                offset = min(span, idx_p + 2)
+                c_distinct[sp.name] = min(s_max, s_min + offset)
+            candidates.append(
+                TestCase(
+                    id="ctx-multi-scalar-all-max",
+                    source=TestCaseSource.GENERATED_TEST,
+                    input_data=c_all_max,
+                    label=f"Joint upper bounds for {', '.join(sp.name for sp in scalar_int_params)}",
+                    rationale="Tests joint upper constraint boundary across all scalar parameters simultaneously.",
+                    relevance_score=0.92,
+                    is_boundary=True,
+                )
+            )
+            candidates.append(
+                TestCase(
+                    id="ctx-multi-scalar-distinct",
+                    source=TestCaseSource.GENERATED_TEST,
+                    input_data=c_distinct,
+                    label=f"Distinct interior scalars for {', '.join(sp.name for sp in scalar_int_params)}",
+                    rationale="Tests non-equal interior scalar inputs across all scalar parameters.",
+                    relevance_score=0.84,
+                    is_boundary=False,
+                )
+            )
 
     # 4. Canonical deduplication & ranking
     ranker = CandidateRanker(default_max_selected=max_candidates)

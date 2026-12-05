@@ -420,7 +420,7 @@ def parse_constraint_expressions(
                         lower_bound=int(low_val), upper_bound=int(high_val), confidence=1.0
                     ))
 
-        # 6. Multi-variable length/value: e.g. "1 <= s.length, t.length <= 5 * 10^4", "-10^4 < nums[i], target < 10^4", "1 <= m, n <= 200"
+        # 6. Multi-variable length/value: e.g. "1 <= s.length, t.length <= 5 * 10^4", "-10^4 < nums[i], target < 10^4", "1 <= m, n <= 200", "1 <= X and Y <= 1000"
         if not matched:
             m_multi = re.match(
                 r"^\s*([^<=\s]+?)\s*(<=|<|\u2264)\s*([a-zA-Z0-9_.,\s\[\]]+?)\s*(<=|<|\u2264)\s*([^<=\s]+?)\s*$",
@@ -433,7 +433,11 @@ def parse_constraint_expressions(
                 if low_val is not None and high_val is not None:
                     if op1 == "<": low_val += 1
                     if op2 == "<": high_val -= 1
-                    mid_tokens = [t.strip().lower() for t in mid_expr.split(",") if t.strip()]
+                    mid_tokens = [
+                        t.strip().lower()
+                        for t in re.split(r"\s*,\s*|\s+\band\b\s+", mid_expr, flags=re.IGNORECASE)
+                        if t.strip()
+                    ]
 
                     # Check if this is "1 <= m, n <= 200" in matrix problem
                     if is_matrix_problem and all(v in row_vars or v in col_vars or v in ("m", "n", "r", "c", "rows", "cols") for v in mid_tokens):

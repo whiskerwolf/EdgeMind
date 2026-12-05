@@ -284,6 +284,8 @@ class ProblemContext:
     problem_id: str = ""
     title: str = ""
     description: str = ""
+    input_format: str = ""
+    output_format: str = ""
     constraints: List[str] = field(default_factory=list)
     constraint_spec: Optional[ConstraintSpec] = None
     time_limit_seconds: float = 1.0
@@ -321,6 +323,8 @@ class ProblemContext:
             problem_id=str(data.get("problem_id", "")),
             title=str(data.get("title", "")),
             description=str(data.get("description", "")),
+            input_format=str(data.get("input_format") or data.get("inputFormat") or ""),
+            output_format=str(data.get("output_format") or data.get("outputFormat") or ""),
             constraints=list(data.get("constraints", [])),
             constraint_spec=spec,
             time_limit_seconds=float(data.get("time_limit_seconds", 1.0)),
@@ -349,6 +353,8 @@ class TestCase:
     classification: Optional[str] = None
     classification_reason: Optional[str] = None
     raw_stdin: Optional[str] = None
+    input_format: Optional[str] = None
+    input_metadata: Optional[Dict[str, Any]] = None
 
     def __post_init__(self):
         # 1. Enforce TestCaseSource type
@@ -400,6 +406,14 @@ class TestCase:
             res["classification_reason"] = str(self.classification_reason)
         if self.raw_stdin is not None:
             res["raw_stdin"] = str(self.raw_stdin)
+        if self.input_format is not None:
+            res["input_format"] = str(self.input_format)
+        else:
+            res.pop("input_format", None)
+        if self.input_metadata is not None:
+            res["input_metadata"] = dict(self.input_metadata)
+        else:
+            res.pop("input_metadata", None)
         return res
 
     @classmethod
@@ -421,6 +435,8 @@ class TestCase:
             classification=data.get("classification"),
             classification_reason=data.get("classification_reason"),
             raw_stdin=data.get("raw_stdin"),
+            input_format=data.get("input_format"),
+            input_metadata=dict(data["input_metadata"]) if isinstance(data.get("input_metadata"), dict) else None,
         )
 
 

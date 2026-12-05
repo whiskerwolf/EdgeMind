@@ -68,6 +68,28 @@
   function extractDomSamples() {
     const samples = [];
     try {
+      function extractElementLines(el) {
+        if (!el) return "";
+        try {
+          if (typeof el.cloneNode === "function" && typeof el.querySelectorAll === "function") {
+            const clone = el.cloneNode(true);
+            clone.querySelectorAll("br").forEach(br => {
+              if (br.replaceWith && typeof document !== "undefined" && document.createTextNode) {
+                br.replaceWith(document.createTextNode("\n"));
+              }
+            });
+            clone.querySelectorAll("div, p, li, tr").forEach(blk => {
+              if (blk.appendChild && typeof document !== "undefined" && document.createTextNode) {
+                blk.appendChild(document.createTextNode("\n"));
+              }
+            });
+            const rawClone = clone.textContent || "";
+            if (rawClone.trim()) return rawClone;
+          }
+        } catch {}
+        return (typeof el.innerText === "string" && el.innerText.trim() ? el.innerText : (el.textContent || ""));
+      }
+
       function cleanInputString(raw) {
         if (!raw) return "";
         let cleaned = raw.split(/Output\s*:/i)[0];
@@ -83,10 +105,24 @@
         if (lines.length > 1 && lines.every(l => l.includes("="))) {
           return lines.join(", ");
         }
-        return lines.join(" ");
+        return lines.join("\n");
       }
 
-      // Check standard example blocks
+      function isInsideExcluded(el) {
+        if (!el || typeof el.closest !== "function") return false;
+        return Boolean(
+          el.closest(".monaco-editor, .ace_editor, .cm-editor, .CodeMirror, nav, header, footer, [class*='submission' i], [id*='submission' i], [class*='comment' i], [class*='discuss' i], [class*='editorial' i], [id*='editorial' i], [class*='hint' i]")
+        );
+      }
+
+      // Scope DOM traversal to statement containers FIRST (avoids slow full-document scans)
+      const stmtRoot = isLeetCode
+        ? (document.querySelector("[data-track-load='description_content'], .elfjS, div[class*='description'], div[class*='question-content']") || document)
+        : isHackerRank
+        ? (document.querySelector(".challenge-body-html, .problem-statement, div[class*='challenge-body']") || document)
+        : document;
+
+      // Check standard example blocks (scoped to stmtRoot for LeetCode/HackerRank/Codeforces)
       const selectors = [
         ".example-block",
         "div[class*='example-block']",
@@ -97,9 +133,14 @@
         ".sample-test .input pre",
         ".challenge_sample_input pre",
         ".challenge-section-body pre",
+        "[class*='sample'] pre",
         "pre"
       ];
-      const blocks = Array.from(document.querySelectorAll(selectors.join(", ")));
+      let blocks = Array.from(stmtRoot.querySelectorAll ? stmtRoot.querySelectorAll(selectors.join(", ")) : [])
+        .filter(b => !isInsideExcluded(b));
+      if (blocks.length === 0 && stmtRoot !== document && typeof document.querySelectorAll === "function") {
+        blocks = Array.from(document.querySelectorAll(selectors.join(", "))).filter(b => !isInsideExcluded(b));
+      }
       for (const block of blocks) {
         let extracted = "";
 
@@ -117,7 +158,7 @@
               break;
             }
           }
-          const text = el.textContent || "";
+          const text = extractElementLines(el);
           if (/Input\s*:/i.test(text)) {
             extracted = cleanInputString(text);
             if (extracted) break;
@@ -125,7 +166,7 @@
         }
 
         if (!extracted) {
-          const text = (typeof block.innerText === "string" ? block.innerText : block.textContent) || "";
+          const text = extractElementLines(block);
           if (/Input\s*:/i.test(text)) {
             extracted = cleanInputString(text);
           } else if (isCodeforces && block.closest && block.closest(".input")) {
@@ -151,7 +192,7 @@
           while (sib) {
             const pre = sib.tagName === "PRE" ? sib : (sib.querySelector ? sib.querySelector("pre, code") : null);
             if (pre) {
-              const val = cleanHackerRankSampleInput((pre.textContent || "").trim());
+              const val = cleanHackerRankSampleInput(extractElementLines(pre).trim());
               if (val && !samples.includes(val)) samples.push(val);
               break;
             }
