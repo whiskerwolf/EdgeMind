@@ -74,6 +74,10 @@ export const DiagnosisPanel: React.FC<DiagnosisPanelProps> = ({
             {diagnosis.status === 'cancelled' && (
               <Badge variant="warning">Diagnosis Cancelled</Badge>
             )}
+            {diagnosis.status === 'error' &&
+              /unavailable|503|provider|timed out|offline/i.test(diagnosis.errorMessage || '') && (
+                <Badge variant="warning">AI Service Unavailable</Badge>
+              )}
             {isStreaming && (
               <Badge variant="info">
                 <Loader2 className="w-2.5 h-2.5 animate-spin" aria-hidden="true" />

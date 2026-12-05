@@ -25,6 +25,7 @@ $ErrorActionPreference = "Stop"
 $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path "$ScriptDir\..").Path
 $StartPs1    = Join-Path $ProjectRoot "scripts\start_edgemind_api.ps1"
+$StartWebPs1 = Join-Path $ProjectRoot "scripts\start_edgemind_web.ps1"
 $ErrLog      = Join-Path $ProjectRoot "logs\edgemind-api-error.log"
 $OutLog      = Join-Path $ProjectRoot "logs\edgemind-api.log"
 $HealthUrl   = "http://$HostAddress`:$Port/health"
@@ -157,6 +158,31 @@ if (-not $isHealthy) {
 
     if (-not $Silent) {
         Write-Host "[OK] EdgeMind API is now online and healthy." -ForegroundColor Green
+    }
+}
+
+# =============================================================================
+# 2B. Start Frontend Dashboard Silently if Available
+# =============================================================================
+if (Test-Path $StartWebPs1) {
+    try {
+        $webPsi = New-Object System.Diagnostics.ProcessStartInfo
+        $webPsi.FileName = "powershell.exe"
+        $webPsi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StartWebPs1`" -Silent"
+        $webPsi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+        $webPsi.CreateNoWindow = $true
+        $webPsi.UseShellExecute = $false
+        $webProc = [System.Diagnostics.Process]::Start($webPsi)
+        $webProc.WaitForExit()
+        if ($webProc.ExitCode -eq 0 -and -not $Silent) {
+            Write-Host "[OK] EdgeMind Dashboard frontend ready on http://127.0.0.1:5173/." -ForegroundColor Green
+        } elseif ($webProc.ExitCode -ne 0 -and -not $Silent) {
+            Write-Host "[WARNING] EdgeMind Dashboard frontend startup returned exit code $($webProc.ExitCode). Check logs\edgemind-web-error.log." -ForegroundColor Yellow
+        }
+    } catch {
+        if (-not $Silent) {
+            Write-Host "[WARNING] Could not auto-start dashboard frontend: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     }
 }
 

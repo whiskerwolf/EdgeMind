@@ -65,7 +65,7 @@ export function useOverviewHistory(
     setMessage(null);
 
     try {
-      const data = await apiClient.getRecentAnalyses(limit, controller.signal);
+      const data = await apiClient.getRecentAnalyses(limit, controller.signal, 6000, 1);
       if (!mountedRef.current) return;
 
       const list = Array.isArray(data) ? data : [];

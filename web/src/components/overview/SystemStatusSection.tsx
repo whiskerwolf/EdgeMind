@@ -2,6 +2,7 @@ import React from 'react';
 import { RefreshCw, Server, WifiOff, AlertTriangle } from 'lucide-react';
 import { HealthState } from '../../types/api';
 import { UnavailableReason } from '../../hooks/useOverviewHistory';
+import { useNetworkStatus } from '../../utils/networkStatus';
 import { Badge } from '../ui/Badge';
 import { IconButton } from '../ui/IconButton';
 import { Skeleton } from '../ui/Skeleton';
@@ -22,6 +23,7 @@ export const SystemStatusSection: React.FC<SystemStatusSectionProps> = ({
   onRefresh,
 }) => {
   const { status, data, error, durationMs, lastChecked } = health;
+  const { isBrowserOnline } = useNetworkStatus();
 
   const isConnecting = status === 'connecting' && !data && !error;
   const isDisconnected = status === 'disconnected';
@@ -71,6 +73,23 @@ export const SystemStatusSection: React.FC<SystemStatusSectionProps> = ({
         </div>
       ) : (
         <>
+          {!isBrowserOnline && isConnected && (
+            <div
+              role="status"
+              className="mt-3 p-3 rounded-md border border-em-status-warning/30 bg-em-status-warning/5 flex items-start gap-2.5"
+            >
+              <WifiOff className="w-4 h-4 text-em-status-warning shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-em-text-primary">
+                  Browser Offline · Local Backend Connected
+                </p>
+                <p className="text-xs text-em-text-muted mt-0.5">
+                  Internet connectivity is unavailable, but local EdgeMind static analysis and dashboard UI remain operational.
+                </p>
+              </div>
+            </div>
+          )}
+
           {(isDisconnected || isError) && (
             <div
               role="alert"
@@ -84,7 +103,11 @@ export const SystemStatusSection: React.FC<SystemStatusSectionProps> = ({
                 )}
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-em-text-primary">
-                    {isDisconnected ? 'Backend Disconnected' : 'Backend Health Error'}
+                    {isDisconnected
+                      ? isBrowserOnline
+                        ? 'Backend Disconnected'
+                        : 'Backend Disconnected (Internet Offline)'
+                      : 'Backend Health Error'}
                   </p>
                   <p className="text-xs text-em-text-muted font-mono break-words mt-0.5">
                     {error || `Unable to reach ${baseUrl}/health`}

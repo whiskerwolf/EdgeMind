@@ -29,6 +29,7 @@ export interface HealthState {
 export interface AnalyzeCodeRequest {
   code: string;
   filename?: string;
+  language?: string;
   static_only?: boolean;
 }
 

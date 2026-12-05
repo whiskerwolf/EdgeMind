@@ -87,8 +87,19 @@ export function useHealth({
 
     executeCycle();
 
+    const handleBrowserOnline = () => {
+      if (!isMounted) return;
+      void checkHealth();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', handleBrowserOnline);
+    }
+
     return () => {
       isMounted = false;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', handleBrowserOnline);
+      }
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }

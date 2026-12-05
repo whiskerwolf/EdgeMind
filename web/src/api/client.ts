@@ -14,6 +14,49 @@ import {
 
 export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+const MAX_IDEMPOTENT_RETRIES = 3;
+
+export function isIdempotentHttpMethod(method?: string): boolean {
+  const normalized = (method || 'GET').toUpperCase();
+  return normalized === 'GET' || normalized === 'HEAD';
+}
+
+export function isRetryableApiError(err: ApiError): boolean {
+  return (
+    err.status_code === 0 ||
+    err.status_code === 408 ||
+    err.status_code === 502 ||
+    err.status_code === 504
+  );
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function sanitizeApiErrorDetail(raw: string): string {
@@ -74,6 +117,52 @@ export class ApiClient {
   }
 
   public async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
+    const {
+      timeoutMs = this.defaultTimeoutMs,
+      retries = 0,
+      retryDelayMs = 250,
+      signal,
+      headers,
+      ...restOptions
+    } = options;
+
+    const method = (restOptions.method || 'GET').toUpperCase();
+    const maxRetries = isIdempotentHttpMethod(method)
+      ? Math.min(Math.max(0, Math.floor(retries)), MAX_IDEMPOTENT_RETRIES)
+      : 0;
+
+    let lastError: ApiError | Error | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await this.executeSingleRequest<T>(endpoint, {
+          ...restOptions,
+          method,
+          timeoutMs,
+          signal,
+          headers,
+        });
+      } catch (err: unknown) {
+        if ((err as Error)?.name === 'AbortError' || signal?.aborted) {
+          throw err;
+        }
+        const apiErr = err as ApiError;
+        lastError = apiErr;
+        const canRetry = attempt < maxRetries && isRetryableApiError(apiErr);
+        if (!canRetry) {
+          throw err;
+        }
+        const delay = Math.min(2000, Math.max(50, retryDelayMs) * Math.pow(2, attempt));
+        await waitWithAbort(delay, signal ?? undefined);
+      }
+    }
+
+    throw lastError;
+  }
+
+  private async executeSingleRequest<T>(
+    endpoint: string,
+    options: Omit<RequestOptions, 'retries' | 'retryDelayMs'>
+  ): Promise<T> {
     const { timeoutMs = this.defaultTimeoutMs, signal, headers, ...restOptions } = options;
 
     const controller = new AbortController();
@@ -189,11 +278,16 @@ export class ApiClient {
     }
   }
 
-  public async getHealth(signal?: AbortSignal, timeoutMs: number = 5000): Promise<HealthResponse> {
+  public async getHealth(
+    signal?: AbortSignal,
+    timeoutMs: number = 5000,
+    retries: number = 0
+  ): Promise<HealthResponse> {
     return this.request<HealthResponse>('/health', {
       method: 'GET',
       signal,
       timeoutMs,
+      retries,
     });
   }
 
@@ -202,13 +296,17 @@ export class ApiClient {
     signal?: AbortSignal,
     timeoutMs: number = 15000
   ): Promise<AnalysisReport> {
+    const body: Record<string, unknown> = {
+      code: payload.code,
+      filename: payload.filename || 'snippet.py',
+      static_only: true,
+    };
+    if (payload.language) {
+      body.language = payload.language;
+    }
     return this.request<AnalysisReport>('/api/v1/analyze', {
       method: 'POST',
-      body: JSON.stringify({
-        code: payload.code,
-        filename: payload.filename || 'snippet.py',
-        static_only: true,
-      }),
+      body: JSON.stringify(body),
       signal,
       timeoutMs,
     });
@@ -237,7 +335,8 @@ export class ApiClient {
   public async getRecentAnalyses(
     limit: number = 5,
     signal?: AbortSignal,
-    timeoutMs: number = 6000
+    timeoutMs: number = 6000,
+    retries: number = 1
   ): Promise<AnalysisSessionItem[]> {
     const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)));
     return this.request<AnalysisSessionItem[]>(
@@ -246,6 +345,7 @@ export class ApiClient {
         method: 'GET',
         signal,
         timeoutMs,
+        retries,
       }
     );
   }
@@ -253,7 +353,8 @@ export class ApiClient {
   public async getPersistedReports(
     params: { skip?: number; limit?: number; projectId?: string; problemSlug?: string } = {},
     signal?: AbortSignal,
-    timeoutMs: number = 8000
+    timeoutMs: number = 8000,
+    retries: number = 1
   ): Promise<PaginatedReportsResponse> {
     const skip = Math.max(0, Math.floor(params.skip ?? 0));
     const limit = Math.max(1, Math.min(100, Math.floor(params.limit ?? 20)));
@@ -265,18 +366,21 @@ export class ApiClient {
       method: 'GET',
       signal,
       timeoutMs,
+      retries,
     });
   }
 
   public async getReportBySessionId(
     analysisId: string,
     signal?: AbortSignal,
-    timeoutMs: number = 8000
+    timeoutMs: number = 8000,
+    retries: number = 1
   ): Promise<PersistedReportDocument> {
     return this.request<PersistedReportDocument>(`/api/v1/analyses/${encodeURIComponent(analysisId)}/report`, {
       method: 'GET',
       signal,
       timeoutMs,
+      retries,
     });
   }
 

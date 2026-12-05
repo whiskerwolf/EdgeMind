@@ -81,6 +81,57 @@ describe('ApiClient', () => {
     );
   });
 
+  it('includes explicit language in /api/v1/analyze payload when specified', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: {
+        get: (h: string) => (h === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({
+        file_path: 'snippet.js',
+        file: 'snippet.js',
+        overall_status: 'FAIL',
+        status: 'FAIL',
+        score: 80,
+        total_errors: 1,
+        total_warnings: 0,
+        syntax_status: 'PASS',
+        runtime_status: 'SKIPPED',
+        logic_status: 'FAIL',
+        quality_status: 'PASS',
+        complexity_status: 'PASS',
+        errors: [],
+        warnings: [],
+        summary: {
+          syntax: 'PASS',
+          runtime: 'SKIPPED',
+          logic: 'FAIL',
+          quality: 'PASS',
+          complexity: 'PASS',
+        },
+      }),
+    });
+
+    const result = await client.analyzeCode({
+      code: 'console.log(x);\nlet x = 1;',
+      filename: 'snippet.js',
+      language: 'javascript',
+    });
+    expect(result.file).toBe('snippet.js');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/api/v1/analyze',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          code: 'console.log(x);\nlet x = 1;',
+          filename: 'snippet.js',
+          static_only: true,
+          language: 'javascript',
+        }),
+      })
+    );
+  });
+
   it('fetches recent analyses with bounded limit', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
