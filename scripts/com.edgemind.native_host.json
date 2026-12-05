@@ -4,6 +4,6 @@
   "path": "edgemind_native_host.exe",
   "type": "stdio",
   "allowed_origins": [
-    "chrome-extension://dcpgjneeokaigdhocommnadngnbaebgg/"
+    "chrome-extension://kmnlhmdmcpbaghohlicppkgmbehgddho/"
   ]
 }

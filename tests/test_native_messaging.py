@@ -481,3 +481,212 @@ def test_native_host_stdout_cleanliness_and_framing():
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_installer_discovers_multi_profile_unpacked_and_packaged_ids(tmp_path):
+    """Verify installer discovers both unpacked and packaged EdgeMind IDs across non-Default profiles."""
+    import shutil
+    install_script = os.path.join(SCRIPTS_DIR, "install_edgemind_native_messaging.ps1")
+    manifest_dir = tmp_path / "manifests"
+    manifest_dir.mkdir()
+    unpacked_dir = tmp_path / "EdgeMind Space App" / "extension" / "edgemind"
+    unpacked_dir.mkdir(parents=True)
+
+    user_data = tmp_path / "Chrome User Data"
+    prof_default = user_data / "Default"
+    prof_default.mkdir(parents=True)
+    prof_4 = user_data / "Profile 4"
+    prof_4.mkdir(parents=True)
+
+    unpacked_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    packaged_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+    (prof_default / "Secure Preferences").write_text(
+        json.dumps({
+            "extensions": {
+                "settings": {
+                    unpacked_id: {"location": 4, "path": str(unpacked_dir)}
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    (prof_4 / "Preferences").write_text(
+        json.dumps({
+            "extensions": {
+                "settings": {
+                    packaged_id: {
+                        "location": 1,
+                        "path": f"{packaged_id}\\1.0.0_0",
+                        "manifest": {"name": "EdgeMind", "version": "1.0.0"},
+                    }
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    custom_exe = tmp_path / "EdgeMind Host" / "edgemind_native_host.exe"
+    custom_exe.parent.mkdir()
+    shutil.copy2(EXE_PATH, custom_exe)
+
+    ps_cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", install_script,
+        "-ExecutablePath", str(custom_exe),
+        "-ManifestDir", str(manifest_dir),
+        "-ChromeUserDataDir", str(user_data),
+        "-NoRegistry",
+        "-Quiet",
+    ]
+    res = subprocess.run(ps_cmd, capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, f"Installer failed: {res.stderr}\n{res.stdout}"
+
+    manifest_data = json.loads((manifest_dir / "com.edgemind.native_host.json").read_text(encoding="utf-8"))
+    assert manifest_data["allowed_origins"] == [
+        f"chrome-extension://{unpacked_id}/",
+        f"chrome-extension://{packaged_id}/",
+    ]
+
+
+def test_installer_supports_comma_separated_extension_ids_and_fails_on_missing_detection(tmp_path):
+    """Verify comma-separated -ExtensionId support and fail-closed behavior when Chrome has no EdgeMind."""
+    import shutil
+    install_script = os.path.join(SCRIPTS_DIR, "install_edgemind_native_messaging.ps1")
+    manifest_dir = tmp_path / "manifests"
+    manifest_dir.mkdir()
+    empty_user_data = tmp_path / "Empty User Data"
+    empty_user_data.mkdir()
+
+    custom_exe = tmp_path / "edgemind_native_host.exe"
+    shutil.copy2(EXE_PATH, custom_exe)
+
+    id1 = "abcdefghijklmnopabcdefghijklmnop"
+    id2 = "ponmlkjihgfedcbaponmlkjihgfedcba"
+    ps_cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", install_script,
+        "-ExecutablePath", str(custom_exe),
+        "-ManifestDir", str(manifest_dir),
+        "-ExtensionId", f"{id1}, {id2}, {id1}",
+        "-NoRegistry",
+        "-Quiet",
+    ]
+    res = subprocess.run(ps_cmd, capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, f"Installer failed: {res.stderr}\n{res.stdout}"
+    manifest_data = json.loads((manifest_dir / "com.edgemind.native_host.json").read_text(encoding="utf-8"))
+    assert manifest_data["allowed_origins"] == [
+        f"chrome-extension://{id1}/",
+        f"chrome-extension://{id2}/",
+    ]
+
+    # When Chrome has no EdgeMind extension and -ExtensionId is omitted, fail explicitly without guessing
+    fail_cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", install_script,
+        "-ExecutablePath", str(custom_exe),
+        "-ManifestDir", str(manifest_dir),
+        "-ChromeUserDataDir", str(empty_user_data),
+        "-NoRegistry",
+        "-Quiet",
+    ]
+    fail_res = subprocess.run(fail_cmd, capture_output=True, text=True, timeout=30)
+    assert fail_res.returncode != 0
+
+
+def test_installer_and_uninstaller_registry_roundtrip(tmp_path):
+    """Verify real HKCU registry write/read-back/uninstall using an isolated test key."""
+    import shutil
+    install_script = os.path.join(SCRIPTS_DIR, "install_edgemind_native_messaging.ps1")
+    uninstall_script = os.path.join(SCRIPTS_DIR, "uninstall_edgemind_native_messaging.ps1")
+    manifest_dir = tmp_path / "Reg Test Manifests"
+    manifest_dir.mkdir()
+    custom_exe = tmp_path / "Reg Test Bin" / "edgemind_native_host.exe"
+    custom_exe.parent.mkdir()
+    shutil.copy2(EXE_PATH, custom_exe)
+
+    test_reg_root = f"HKCU:\\Software\\EdgeMindNativeTest_{os.getpid()}"
+    test_reg_key = f"{test_reg_root}\\NativeMessagingHosts\\com.edgemind.native_host"
+
+    try:
+        res = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", install_script,
+                "-ExecutablePath", str(custom_exe),
+                "-ManifestDir", str(manifest_dir),
+                "-ExtensionId", "kmnlhmdmcpbaghohlicppkgmbehgddho",
+                "-RegistryKey", test_reg_key,
+                "-Quiet",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 0, f"Registry install failed: {res.stderr}\n{res.stdout}"
+
+        expected_manifest = os.path.abspath(str(manifest_dir / "com.edgemind.native_host.json"))
+        verify_reg = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-Command",
+                f"(Get-ItemProperty -Path '{test_reg_key}').'(default)'",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert verify_reg.returncode == 0
+        assert os.path.abspath(verify_reg.stdout.strip()) == expected_manifest
+
+        uninst = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", uninstall_script,
+                "-ManifestDir", str(manifest_dir),
+                "-RegistryKey", test_reg_key,
+                "-Quiet",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert uninst.returncode == 0, f"Registry uninstall failed: {uninst.stderr}\n{uninst.stdout}"
+        assert not (manifest_dir / "com.edgemind.native_host.json").exists()
+
+        check_gone = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-Command",
+                f"Test-Path '{test_reg_key}'",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert check_gone.stdout.strip() == "False"
+    finally:
+        subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-Command",
+                f"if (Test-Path '{test_reg_root}') {{ Remove-Item -Path '{test_reg_root}' -Recurse -Force }}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+
+def test_background_worker_native_messaging_contract():
+    """Verify background.js targets com.edgemind.native_host cleanly and reports honest status."""
+    bg_source = open(BACKGROUND_JS_PATH, "r", encoding="utf-8").read()
+    assert 'const NATIVE_HOST_NAME = "com.edgemind.native_host";' in bg_source
+    assert "chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME" in bg_source
+    assert '"offline"' in bg_source
+    assert "updateStatus(" in bg_source
+    assert "await checkHealth()" in bg_source
+    assert 'data && data.status === "healthy"' in bg_source

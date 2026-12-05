@@ -19,8 +19,6 @@ param (
 
 $ErrorActionPreference = "Continue"
 
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-
 if (-not $Quiet) {
     Write-Host "====================================================" -ForegroundColor DarkCyan
     Write-Host " EdgeMind Native Messaging Uninstaller" -ForegroundColor Cyan
@@ -30,9 +28,20 @@ if (-not $Quiet) {
 # 1. Remove Registry Key unless -NoRegistry
 if (-not $NoRegistry) {
     if (Test-Path $RegistryKey) {
-        Remove-Item -Path $RegistryKey -Recurse -Force
-        if (-not $Quiet) {
-            Write-Host "[SUCCESS] Removed registry key: $RegistryKey" -ForegroundColor Green
+        try {
+            Remove-Item -Path $RegistryKey -Recurse -Force -ErrorAction Stop
+            if (-not $Quiet) {
+                Write-Host "[SUCCESS] Removed registry key: $RegistryKey" -ForegroundColor Green
+            }
+        } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+            Write-Error (
+                "Permission denied removing registry key '$RegistryKey'. " +
+                "HKLM:\ removals require an elevated Administrator PowerShell; HKCU:\ removals use standard user rights."
+            )
+            exit 1
+        } catch {
+            Write-Error "Failed to remove registry key '$RegistryKey': $($_.Exception.Message)"
+            exit 1
         }
     } else {
         if (-not $Quiet) {
